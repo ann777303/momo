@@ -8,9 +8,11 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 10;
+const SHELL_VERSION = 11;
 const media = require('./media');
 const off = require('./offline');
+const lyrics = require('./lyrics');
+let lastLyr = null;
 const PET_URL = process.env.PET_URL || 'https://claude.ai/artifact/6PUxrm536NpmWUss4AqBKr';
 const SIZES = { 小: [210, 300], 中: [250, 360], 大: [300, 430] };
 
@@ -169,7 +171,7 @@ function createPetWin() {
   petWin.setAlwaysOnTop(true, 'screen-saver');
   petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   petWin.loadFile('pet.html');               // 網頁還沒連上前的暫時畫面
-  petWin.webContents.on('did-finish-load', () => { lastKeys = {}; });
+  petWin.webContents.on('did-finish-load', () => { lastKeys = {}; setTimeout(() => { if (lastLyr && petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:lyrics', lastLyr); }, 1200); });
   petWin.once('ready-to-show', () => { if (cfg.showPet) petWin.showInactive(); });
 }
 async function refreshOverlay() {
@@ -223,6 +225,7 @@ async function pollMedia() {
     if (Array.isArray(q)) for (const it of q.slice(0, 5)) media.op(it).catch(e => ({ err: String(e.message || e) })).then(r => bridge(`mediares(${JSON.stringify(it.id)},${JSON.stringify(r || {})})`));
     if (media.isOpen()) {
       const s = await media.state();
+      if (s && s.mode === 'music') lyrics.track(s, media, d => { lastLyr = d; if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:lyrics', d); });
       if (s) { if (s.thumbData) mThumb = s.thumbData; delete s.thumbData; const sent = JSON.stringify(s); if (sent !== JSON.stringify(mState)) { mState = s; await bridge(`mstate(${JSON.stringify({ ...s, thumbData: mThumb })})`); } }
     }
   } finally { mBusy = false; }
