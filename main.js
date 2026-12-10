@@ -8,7 +8,7 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 11;
+const SHELL_VERSION = 12;
 const media = require('./media');
 const off = require('./offline');
 const lyrics = require('./lyrics');
@@ -183,9 +183,11 @@ async function refreshOverlay() {
 
 // 拖曳與按鈕
 let dragFrom = null;
-ipcMain.on('pet:drag-start', (_, p) => { const [x, y] = petWin.getPosition(); dragFrom = { x, y, sx: p.x, sy: p.y }; });
-ipcMain.on('pet:drag', (_, p) => { if (dragFrom) petWin.setPosition(Math.round(dragFrom.x + p.x - dragFrom.sx), Math.round(dragFrom.y + p.y - dragFrom.sy)); });
-ipcMain.on('pet:drag-end', () => { if (!dragFrom) return; dragFrom = null; const [x, y] = petWin.getPosition(); cfg.pos = { x, y }; saveCfg(); });
+// Windows 開了顯示縮放（125%、150%…）時，透明視窗每次 setPosition 都會被四捨五入多長 1px，拖久了就越變越大、比例跑掉。
+// 所以拖曳時一律用 setBounds 把寬高釘回開始拖的那個大小。
+ipcMain.on('pet:drag-start', (_, p) => { const b = petWin.getBounds(), [w, h] = cfg.wh || SIZES[cfg.size] || SIZES['中']; dragFrom = { x: b.x, y: b.y, w, h, sx: p.x, sy: p.y }; });
+ipcMain.on('pet:drag', (_, p) => { if (dragFrom) petWin.setBounds({ x: Math.round(dragFrom.x + p.x - dragFrom.sx), y: Math.round(dragFrom.y + p.y - dragFrom.sy), width: dragFrom.w, height: dragFrom.h }); });
+ipcMain.on('pet:drag-end', () => { if (!dragFrom) return; const { w, h } = dragFrom; dragFrom = null; const b = petWin.getBounds(); petWin.setBounds({ x: b.x, y: b.y, width: w, height: h }); cfg.pos = { x: b.x, y: b.y }; saveCfg(); });
 ipcMain.on('pet:cmd', async (_, c) => { if (c && c.name) { const r = await bridge(`cmd(${JSON.stringify(c.name)},${JSON.stringify(c.args ?? null)})`); if (r == null) petWin.webContents.send('pet:say', '先打開主視窗登入一下嘛～'); } });
 ipcMain.on('pet:open', async (_, o) => { showApp(); if (o && o.tab) await bridge(`cmd('tab',${JSON.stringify(o.tab)})`); });
 ipcMain.on('pet:hide', () => { petWin.hide(); cfg.showPet = false; saveCfg(); refreshTray(); });
@@ -196,7 +198,7 @@ const clampWH = (w, h) => [Math.round(Math.min(RMAX[0], Math.max(RMIN[0], w))), 
 function setWH(w, h) { [w, h] = clampWH(w, h); const b = petWin.getBounds(); petWin.setBounds({ x: b.x, y: b.y, width: w, height: h }); cfg.wh = [w, h]; saveCfg(); }
 ipcMain.on('pet:resize-start', (_, p) => { const b = petWin.getBounds(); rsFrom = { w: b.width, h: b.height, sx: p.x, sy: p.y }; });
 ipcMain.on('pet:resize', (_, p) => { if (!rsFrom) return; const [w, h] = clampWH(rsFrom.w + p.x - rsFrom.sx, rsFrom.h + p.y - rsFrom.sy); const b = petWin.getBounds(); petWin.setBounds({ x: b.x, y: b.y, width: w, height: h }); });
-ipcMain.on('pet:resize-end', () => { if (!rsFrom) return; rsFrom = null; const b = petWin.getBounds(); cfg.wh = [b.width, b.height]; saveCfg(); });
+ipcMain.on('pet:resize-end', () => { if (!rsFrom) return; rsFrom = null; const b = petWin.getBounds(); cfg.wh = clampWH(b.width, b.height); saveCfg(); });
 ipcMain.on('pet:zoom', (_, z) => { const b = petWin.getBounds(), k = z && z.d > 0 ? 0.92 : 1.08; setWH(b.width * k, b.height * k); });
 ipcMain.on('pet:bounds', (_, o) => { if (o && o.w && o.h) setWH(o.w, o.h); });
 // 舊版暫時畫面用的
