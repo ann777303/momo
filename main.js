@@ -8,12 +8,14 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 12;
+const SHELL_VERSION = 13;
 const media = require('./media');
 const off = require('./offline');
 const lyrics = require('./lyrics');
+const unityBridge = require('./unity-bridge');
 let lastLyr = null;
 const PET_URL = process.env.PET_URL || 'https://claude.ai/artifact/6PUxrm536NpmWUss4AqBKr';
+const UNITY = process.argv.includes('--unity');   // 由 Unity 版默默打開的
 const SIZES = { 小: [210, 300], 中: [250, 360], 大: [300, 430] };
 
 if (process.env.MOMO_USERDATA) app.setPath('userData', process.env.MOMO_USERDATA);   // 測試用
@@ -172,7 +174,7 @@ function createPetWin() {
   petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   petWin.loadFile('pet.html');               // 網頁還沒連上前的暫時畫面
   petWin.webContents.on('did-finish-load', () => { lastKeys = {}; setTimeout(() => { if (lastLyr && petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:lyrics', lastLyr); }, 1200); });
-  petWin.once('ready-to-show', () => { if (cfg.showPet) petWin.showInactive(); });
+  petWin.once('ready-to-show', () => { if (cfg.showPet && !UNITY) petWin.showInactive(); });   // Unity 版開的外殼不顯示自己的小窗
 }
 async function refreshOverlay() {
   const o = await bridge('overlay()');
@@ -332,7 +334,8 @@ function menuItems() {
 }
 function refreshTray() { tray.setContextMenu(Menu.buildFromTemplate(menuItems())); }
 
-app.on('second-instance', showApp);
+// Unity 版在背景叫醒外殼時不要跳出主視窗
+app.on('second-instance', (_, argv) => { if (argv.includes('--unity') && argv.includes('--hidden')) return; showApp(); });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => { for (const w of BrowserWindow.getAllWindows()) { try { w.destroy(); } catch {} } });
 app.on('window-all-closed', e => e.preventDefault());
@@ -351,6 +354,7 @@ app.whenReady().then(() => {
   setInterval(pollMedia, 900);
   setInterval(readSys, 5000); setTimeout(readSys, 3000);
   setupUpdater();
+  unityBridge.start({ app, bridge, showApp, isOnline: () => mode === 'online' });   // Unity 版默默的 AI 聊天走這裡
   setInterval(checkDue, 30000);
   // 離線版：載入後 40 秒更新一次，之後每 20 分鐘
   setTimeout(() => refreshOffline(false), 40000); setInterval(() => refreshOffline(false), 20 * 60e3);
