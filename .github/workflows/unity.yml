@@ -1,0 +1,83 @@
+name: 打包 Unity 版默默
+
+# unity 資料夾有改動、推上 main 時自動打包，放到 Releases 的「unity-build」。
+# 電腦版默默（外殼）會自己去那裡下載新版，不用你動手。
+on:
+  push:
+    branches: [main]
+    paths: ['unity/**', '.github/workflows/unity.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unity-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢查 Unity 授權有沒有設定
+        id: check
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          if [ -z "$UNITY_LICENSE" ] || [ -z "$UNITY_EMAIL" ] || [ -z "$UNITY_PASSWORD" ]; then
+            echo "::warning::還沒設定 Unity 授權（UNITY_LICENSE、UNITY_EMAIL、UNITY_PASSWORD），這次先不打包。設定方法在 unity/README.md。"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ok == 'true'
+
+      - name: 加快打包（保留 Unity 的快取）
+        if: steps.check.outputs.ok == 'true'
+        uses: actions/cache@v4
+        with:
+          path: unity/Library
+          key: Library-win-${{ hashFiles('unity/Assets/**', 'unity/Packages/**', 'unity/ProjectSettings/**') }}
+          restore-keys: Library-win-
+
+      - name: 打包 Windows 版
+        if: steps.check.outputs.ok == 'true'
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: unity
+          targetPlatform: StandaloneWindows64
+          buildName: MomoUnity
+          buildMethod: Momo.EditorTools.MomoBuild.BuildFromCI
+
+      - name: 壓縮
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          cd build/StandaloneWindows64
+          sudo rm -rf *_BurstDebugInformation_DoNotShip
+          zip -qr "$GITHUB_WORKSPACE/MomoUnity-Windows-${{ github.run_number }}.zip" .
+          ls -la "$GITHUB_WORKSPACE"/MomoUnity-Windows-*.zip
+
+      - name: 放到 Releases（unity-build）
+        if: steps.check.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view unity-build >/dev/null 2>&1; then
+            gh release create unity-build --prerelease --target "$GITHUB_SHA" \
+              --title "Unity 版默默（自動打包）" \
+              --notes "這裡放的是 Unity 版默默的最新自動打包。電腦版默默會自己下載更新，不用手動下載。"
+          fi
+          NEW="MomoUnity-Windows-${{ github.run_number }}.zip"
+          gh release upload unity-build "$NEW" --clobber
+          # 新版上傳好之後才刪掉舊的，下載中途不會找不到檔案
+          for a in $(gh release view unity-build --json assets -q '.assets[].name'); do
+            if [ "$a" != "$NEW" ]; then gh release delete-asset unity-build "$a" -y; fi
+          done

@@ -8,12 +8,15 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 12;
+const SHELL_VERSION = 13;
 const media = require('./media');
 const off = require('./offline');
 const lyrics = require('./lyrics');
+const unityBridge = require('./unity-bridge');
+const unityUpdater = require('./unity-updater');
 let lastLyr = null;
 const PET_URL = process.env.PET_URL || 'https://claude.ai/artifact/6PUxrm536NpmWUss4AqBKr';
+const UNITY = process.argv.includes('--unity');   // 由 Unity 版默默打開的
 const SIZES = { 小: [210, 300], 中: [250, 360], 大: [300, 430] };
 
 if (process.env.MOMO_USERDATA) app.setPath('userData', process.env.MOMO_USERDATA);   // 測試用
@@ -172,7 +175,7 @@ function createPetWin() {
   petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   petWin.loadFile('pet.html');               // 網頁還沒連上前的暫時畫面
   petWin.webContents.on('did-finish-load', () => { lastKeys = {}; setTimeout(() => { if (lastLyr && petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:lyrics', lastLyr); }, 1200); });
-  petWin.once('ready-to-show', () => { if (cfg.showPet) petWin.showInactive(); });
+  petWin.once('ready-to-show', () => { if (cfg.showPet && !UNITY) petWin.showInactive(); });   // Unity 版開的外殼不顯示自己的小窗
 }
 async function refreshOverlay() {
   const o = await bridge('overlay()');
@@ -322,6 +325,8 @@ function menuItems() {
     mode === 'offline'
       ? { label: '試著連上網路', click: async () => { if (await off.online(PET_URL)) goOnline(); else note('還是連不上網路，等一下再試。'); } }
       : { label: '更新離線版' + (off.lastAt() ? `（上次 ${new Date(off.lastAt()).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）` : ''), click: () => refreshOffline(true) },
+    ...unityUpdater.menuItems(),
+    { type: 'separator' },
     { label: '影音視窗', click: () => media.op({ op: 'open', site: 'ytm' }) },
     { label: '開機時自動啟動', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: m => app.setLoginItemSettings({ openAtLogin: m.checked, args: ['--hidden'] }) },
     { label: '顯示 Claude 的頁面外框', type: 'checkbox', checked: !!cfg.chrome, enabled: mode === 'online', click: m => { cfg.chrome = m.checked; saveCfg(); frame = null; appWin.loadURL(PET_URL); } },
@@ -332,7 +337,8 @@ function menuItems() {
 }
 function refreshTray() { tray.setContextMenu(Menu.buildFromTemplate(menuItems())); }
 
-app.on('second-instance', showApp);
+// Unity 版在背景叫醒外殼時不要跳出主視窗
+app.on('second-instance', (_, argv) => { if (argv.includes('--unity') && argv.includes('--hidden')) return; showApp(); });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => { for (const w of BrowserWindow.getAllWindows()) { try { w.destroy(); } catch {} } });
 app.on('window-all-closed', e => e.preventDefault());
@@ -351,6 +357,8 @@ app.whenReady().then(() => {
   setInterval(pollMedia, 900);
   setInterval(readSys, 5000); setTimeout(readSys, 3000);
   setupUpdater();
+  unityBridge.start({ app, bridge, showApp, isOnline: () => mode === 'online', unityUpdate: () => unityUpdater.pendingBuild() });   // Unity 版默默的 AI 聊天走這裡
+  unityUpdater.init({ app, icon: path.join(__dirname, 'icon.png'), onChange: () => { if (tray) refreshTray(); } });   // Unity 版的自動安裝與更新
   setInterval(checkDue, 30000);
   // 離線版：載入後 40 秒更新一次，之後每 20 分鐘
   setTimeout(() => refreshOffline(false), 40000); setInterval(() => refreshOffline(false), 20 * 60e3);
