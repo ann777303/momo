@@ -62,3 +62,9 @@ PET_URL=https://claude.ai/artifact/你的網址 npm start
 - 連線資訊和每次啟動都會換的密碼存在 `%APPDATA%\默默\unity-bridge.json`，結束外殼時會刪掉。
 - 瀏覽器裡的網頁連不進來（帶 Origin 的請求一律拒絕）。
 - Unity 版會用 `--hidden --unity` 在背景打開外殼，這時外殼不會顯示自己的懸浮小窗。
+
+## Unity 版默默的自動更新（1.13 版起）
+
+`unity` 資料夾是 Unity 版默默的專案。推上 main 後，`.github/workflows/unity.yml` 會自動打包，放到 Releases 的 `unity-build`（預先發行版，不影響外殼自己的更新）。
+
+外殼每 4 小時檢查一次，有新版就下載到 `%LOCALAPPDATA%\MomoUnity`，等 Unity 版關掉時換上。工作列圖示選單可以打開 Unity 版或手動檢查更新。第一次要設定 Unity 授權，見 `unity/README.md`。

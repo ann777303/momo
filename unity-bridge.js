@@ -10,7 +10,7 @@ const PORT_FIRST = 47321;
 let server = null;
 let info = null;
 
-function start({ app, bridge, showApp, isOnline }) {
+function start({ app, bridge, showApp, isOnline, unityUpdate }) {
   const token = crypto.randomBytes(24).toString('hex');
   const file = path.join(app.getPath('userData'), 'unity-bridge.json');
   let port = PORT_FIRST;
@@ -29,7 +29,7 @@ function start({ app, bridge, showApp, isOnline }) {
     try {
       if (req.method === 'GET' && url === '/status') {
         const s = await bridge('snap()');
-        return send(200, { ok: true, online: isOnline(), ready: !!s, name: s ? s.name : '', hasTalk: !!(await bridge('talk?1:0')) });
+        return send(200, { ok: true, online: isOnline(), ready: !!s, name: s ? s.name : '', hasTalk: !!(await bridge('talk?1:0')), unityUpdate: unityUpdate ? unityUpdate() : 0 });
       }
       if (req.method === 'POST' && url === '/show') {
         showApp();

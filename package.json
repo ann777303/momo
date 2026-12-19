@@ -27,7 +27,8 @@
       "offline.js",
       "preload-off.js",
       "lyrics.js",
-      "unity-bridge.js"
+      "unity-bridge.js",
+      "unity-updater.js"
     ],
     "icon": "icon.png",
     "win": {

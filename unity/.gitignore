@@ -1,0 +1,16 @@
+# Unity 自動產生的東西，不用放上 GitHub
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+*.csproj
+*.sln
+*.slnx
+.vs/
+.idea/
+*.pidb
+*.userprefs

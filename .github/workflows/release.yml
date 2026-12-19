@@ -3,7 +3,7 @@ name: 打包並發布默默
 on:
   push:
     branches: [main]
-    paths-ignore: ['ios/**', '.github/workflows/ios.yml']
+    paths-ignore: ['ios/**', '.github/workflows/ios.yml', 'unity/**', '.github/workflows/unity.yml']
   workflow_dispatch:
 
 permissions:
