@@ -1,10 +1,12 @@
-// OC 跳舞：取代原本的「像素音響」
-// 匯入的 OC 站在桌面上，跟著音樂跳舞，頭上冒出逐字歌詞泡泡（可以有中文翻譯）。
-// 音樂來源：默默自己的影音視窗（最準），或瀏覽器裡播放的 YouTube／Bilibili（讀 Windows 的媒體資訊）。
-// 節拍來自電腦正在播的聲音；沒有歌詞時可以用本機語音辨識即時聽寫。
-const { app, BrowserWindow, ipcMain, screen, dialog, session, desktopCapturer, protocol } = require('electron');
+// OC 跳舞：默默裡的一個功能（取代原本的像素音響）
+// 設定和角色圖存在默默的資料裡（默默的「OC 跳舞」分頁），外殼只負責：
+//   1. 開一個透明視窗，讓選好的角色站在桌面上跟著音樂跳、冒出逐字歌詞泡泡
+//   2. 找歌詞、翻譯（交給默默的 Claude）、抓聲音、讀瀏覽器在播什麼
+// 網頁透過影音的指令佇列（op 以 dance: 開頭）叫外殼做事，外殼用 dstate() 回報狀態。
+const { app, BrowserWindow, ipcMain, screen, session, desktopCapturer, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const LY = require('./lyrics');
 
@@ -13,36 +15,31 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'momo', privileges: { standard: 
 const ROOT = path.join(__dirname, '..');
 const dir = () => path.join(app.getPath('userData'), 'dancer');
 const charDir = () => path.join(dir(), 'chars');
-const cfgFile = () => path.join(dir(), 'settings.json');
-const trFile = () => path.join(dir(), 'translations.json');
+const F = { web: () => path.join(dir(), 'web.json'), pos: () => path.join(dir(), 'positions.json'), choices: () => path.join(dir(), 'lyrics.json'), tr: () => path.join(dir(), 'translations.json') };
 
-let win = null, hooks = {}, smtcProc = null, stopped = false;
-let momo = null, momoAt = 0, smtc = [], smtcAt = 0, cur = null, curKey = '', lyToken = 0;
-let trCache = null;
-const SIMP = /[们这说时对过还没让发现开关来会与为问门见长东车马鸟鱼龙爱国学习听语记读写话钱电视乐梦恋战场灵魂泪泣忆让给经边种从样难伤欢轻颗满飞云]/;
+let win = null, ready = false, hooks = {}, smtcProc = null, stopped = false;
+let momo = null, momoAt = 0, smtc = [], smtcAt = 0, cur = null, curKey = '', lyToken = 0, lyInfo = { off: 0 };
+let web = null, webSig = '', report = { audio: true, ly: '', off: 0 }, trCache = null, imgBusy = false;
+const SIMP = /[们这说时对过还没让发现开关来会与为问门见长东车马鸟鱼龙爱国学习听语记读写话钱电视乐梦恋战场灵魂泪忆给经边种从样难伤欢轻颗满飞云]/;
 
-// ---------- 設定 ----------
 function readJSON(f, d) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } }
 function writeJSON(f, v) { try { fs.mkdirSync(dir(), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); } catch {} }
-const loadCfg = () => readJSON(cfgFile(), null);
-let saveT;
-function saveCfg(c) { clearTimeout(saveT); saveT = setTimeout(() => { const old = loadCfg() || {}; writeJSON(cfgFile(), { ...old, ...c, choices: old.choices, enabled: old.enabled }); }, 300); }
-function enabled() { const c = loadCfg(); return !c || c.enabled !== false; }
+const send = (ch, d) => { if (win && !win.isDestroyed() && ready) win.webContents.send(ch, d); };
 
 // ---------- 視窗 ----------
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.json': 'application/json' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.json': 'application/json' };
 function setupSession() {
   const ses = session.fromPartition('persist:dancer');
   if (ses.__momoDancer) return ses;
   ses.__momoDancer = true;
   ses.protocol.handle('momo', async (req) => {
     try {
-      const u = new URL(req.url);
-      const rel = decodeURIComponent(u.pathname).replace(/^\/+/, '');
-      let file;
-      if (rel.startsWith('chars/')) file = path.join(charDir(), path.basename(rel));
-      else if (rel.startsWith('dancer/') || rel.startsWith('vendor/')) file = path.join(ROOT, rel);
-      if (!file || !path.resolve(file).startsWith(path.resolve(rel.startsWith('chars/') ? charDir() : ROOT))) return new Response('no', { status: 403 });
+      const rel = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, '');
+      const isChar = rel.startsWith('chars/');
+      const base = isChar ? charDir() : ROOT;
+      const file = isChar ? path.join(charDir(), path.basename(rel)) : path.join(ROOT, rel);
+      if (!isChar && !rel.startsWith('dancer/') && !rel.startsWith('vendor/')) return new Response('no', { status: 403 });
+      if (!path.resolve(file).startsWith(path.resolve(base))) return new Response('no', { status: 403 });
       const buf = await fs.promises.readFile(file);
       return new Response(buf, { headers: { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream' } });
     } catch { return new Response('not found', { status: 404 }); }
@@ -53,25 +50,69 @@ function setupSession() {
   });
   return ses;
 }
-
 function create() {
   if (win && !win.isDestroyed()) return;
   setupSession();
-  const wa = screen.getPrimaryDisplay().workArea;
+  ready = false;
   win = new BrowserWindow({
-    ...wa, transparent: true, frame: false, resizable: false, movable: false, skipTaskbar: true, hasShadow: false,
+    ...screen.getPrimaryDisplay().workArea, transparent: true, frame: false, resizable: false, movable: false, skipTaskbar: true, hasShadow: false,
     alwaysOnTop: true, show: false, focusable: true, backgroundColor: '#00000000', title: '默默 OC 跳舞',
     webPreferences: { partition: 'persist:dancer', preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' }
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setIgnoreMouseEvents(true, { forward: true });
   win.loadURL('momo://app/dancer/index.html');
-  win.once('ready-to-show', () => win.showInactive());
-  win.webContents.on('did-finish-load', () => { curKey = ''; pushMedia(true); });
-  win.on('closed', () => { win = null; });
+  win.once('ready-to-show', () => win && win.showInactive());
+  win.on('closed', () => { win = null; ready = false; });
 }
-function destroy() { if (win && !win.isDestroyed()) win.destroy(); win = null; }
-const send = (ch, d) => { if (win && !win.isDestroyed()) win.webContents.send(ch, d); };
+function destroy() { if (win && !win.isDestroyed()) win.destroy(); win = null; ready = false; }
+
+// ---------- 設定：來自默默網頁 ----------
+const on = () => !web || web.cfg.on !== false;
+const safe = (id) => String(id).replace(/[^\w-]/g, '_').slice(0, 40);
+const fileOf = (c) => `${safe(c.id)}_${crypto.createHash('md5').update(String(c.k)).digest('hex').slice(0, 10)}`;
+function findFile(c) {
+  const stem = fileOf(c);
+  try { return fs.readdirSync(charDir()).find((f) => f.startsWith(stem + '.')) || null; } catch { return null; }
+}
+async function cacheImages() {
+  if (imgBusy || !web || !hooks.bridge) return;
+  imgBusy = true;
+  try {
+    fs.mkdirSync(charDir(), { recursive: true });
+    let changed = false;
+    for (const c of web.chars) {
+      if (findFile(c)) continue;
+      const data = await hooks.bridge(`danceImg?.(${JSON.stringify(c.id)})`).catch(() => null);
+      const m = typeof data === 'string' && data.match(/^data:image\/([\w+]+)[^,]*;base64,(.*)$/);
+      if (!m) continue;
+      const ext = { jpeg: 'jpg', 'svg+xml': 'svg' }[m[1]] || m[1];
+      const stem = fileOf(c);
+      for (const f of fs.readdirSync(charDir())) if (f.startsWith(safe(c.id) + '_') && !f.startsWith(stem)) { try { fs.unlinkSync(path.join(charDir(), f)); } catch {} }
+      fs.writeFileSync(path.join(charDir(), `${stem}.${ext}`), Buffer.from(m[2], 'base64'));
+      changed = true;
+    }
+    if (changed) pushConfig();
+  } finally { imgBusy = false; }
+}
+function pushConfig() {
+  if (!web) return;
+  const pos = readJSON(F.pos(), {});
+  const c = web.cfg;
+  const chars = web.chars.map((x) => { const f = findFile(x); return f ? { id: x.id, name: x.name, size: x.size, flip: x.flip, url: `momo://app/chars/${f}`, ...(pos[x.id] || {}) } : null; }).filter(Boolean);
+  send('dancer:config', { chars, mode: c.mode, amp: c.amp, sync: c.sync, move: c.move, showBubble: c.bubble, bubbleChar: c.bubbleChar, karaoke: c.karaoke, translate: c.tr, asr: c.asr, asrLang: c.asrLang });
+}
+// main.js 每 1.5 秒把網頁的設定丟進來
+function setConfig(d) {
+  if (!d || !d.cfg || !Array.isArray(d.chars)) return;
+  const sig = JSON.stringify(d);
+  if (sig === webSig) { if (on() && d.chars.length && !win) create(); return; }
+  webSig = sig; web = d; writeJSON(F.web(), d);
+  if (!on()) { destroy(); return; }
+  create();
+  pushConfig();
+  cacheImages();
+}
 
 // ---------- Windows 媒體資訊（外部瀏覽器） ----------
 function startSmtc() {
@@ -84,8 +125,8 @@ function startSmtc() {
   } catch { smtcProc = null; return; }
   let buf = '';
   smtcProc.stdout.setEncoding('utf8');
-  smtcProc.stdout.on('data', (c) => {
-    buf += c;
+  smtcProc.stdout.on('data', (chunk) => {
+    buf += chunk;
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).replace(/^\ufeff/, '').trim();
@@ -95,7 +136,6 @@ function startSmtc() {
         const d = JSON.parse(line);
         if (d.error) { smtc = []; continue; }
         const off = Date.now() - (d.now || Date.now());
-        // 默默自己的影音視窗也可能出現在這裡，排除掉
         smtc = (d.sessions || []).filter((s) => s.title && !/momo|默默|pet-room|petroom|electron/i.test(s.app)).map((s) => ({ ...s, updated: s.updated > 0 ? s.updated + off : 0 }));
         smtcAt = Date.now();
         pushMedia();
@@ -104,14 +144,12 @@ function startSmtc() {
   });
   smtcProc.on('exit', () => { smtcProc = null; if (!stopped) setTimeout(startSmtc, 5000); });
 }
-
 function smtcCtl(appId, act) {
   if (process.platform !== 'win32') return;
   const f = path.join(dir(), 'smtc-ctl.ps1');
   try { fs.writeFileSync(f, '\ufeff' + fs.readFileSync(path.join(__dirname, 'smtc-ctl.ps1'), 'utf8'), 'utf8'); } catch { return; }
   execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', f, '-App', appId || '', '-Act', act], { windowsHide: true }, () => {});
 }
-
 const appName = (id) => /chrome/i.test(id) ? 'Chrome' : /msedge/i.test(id) ? 'Edge' : /firefox|308046B0AF4A39CB/i.test(id) ? 'Firefox' : /opera/i.test(id) ? 'Opera' : /brave/i.test(id) ? 'Brave' : /spotify/i.test(id) ? 'Spotify' : (String(id || '').replace(/\.exe$/i, '').split(/[\\!]/).pop() || '播放器');
 
 // ---------- 選出現在在播的那一首 ----------
@@ -127,31 +165,26 @@ function pick() {
   return null;
 }
 function fromMomo(m) {
-  return { kind: 'momo', key: 'momo|' + m.title + '|' + (m.artist || ''), title: m.title, artist: m.artist || '', cur: m.cur || 0, at: momoAt, dur: m.dur || 0, paused: !!m.paused, site: m.site, thumb: m.thumbData || '', liked: m.liked, mode: m.mode, from: '默默影音' };
+  return { kind: 'momo', key: 'momo|' + m.title + '|' + (m.artist || ''), title: m.title, artist: m.artist || '', cur: m.cur || 0, at: momoAt, dur: m.dur || 0, paused: !!m.paused, site: m.site, liked: m.liked, from: '默默影音' };
 }
 function fromSmtc(s) {
-  const playing = s.status === 'Playing';
-  let pos = s.pos || 0, at = s.updated || 0;
-  if (!at) at = Date.now();
-  return { kind: 'smtc', key: s.app + '|' + s.title + '|' + (s.artist || ''), app: s.app, title: s.title, artist: s.artist || '', cur: pos, at, dur: s.dur || 0, paused: !playing, from: appName(s.app) };
+  return { kind: 'smtc', key: s.app + '|' + s.title + '|' + (s.artist || ''), app: s.app, title: s.title, artist: s.artist || '', cur: s.pos || 0, at: s.updated || Date.now(), dur: s.dur || 0, paused: s.status !== 'Playing', from: appName(s.app) };
 }
-
 function pushMedia(force) {
   const p = pick();
   cur = p;
-  send('dancer:media', p ? { ...p, at: p.at, now: Date.now() } : null);
+  send('dancer:media', p);
   const key = p ? p.key : '';
   if (key !== curKey || force) {
     curKey = key;
     if (p) loadLyrics(p);
-    else send('dancer:lyrics', { key: '', lines: [], none: true, label: '' });
+    else { lyInfo = { off: 0 }; send('dancer:lyrics', { key: '', lines: [], none: true, label: '' }); }
   }
 }
 
 // ---------- 歌詞 ----------
-function trLoad() { if (!trCache) trCache = readJSON(trFile(), {}); return trCache; }
-function trSave() { const k = Object.keys(trCache); if (k.length > 300) for (const x of k.slice(0, k.length - 300)) delete trCache[x]; writeJSON(trFile(), trCache); }
-
+function trLoad() { if (!trCache) trCache = readJSON(F.tr(), {}); return trCache; }
+function trSave() { const k = Object.keys(trCache); if (k.length > 300) for (const x of k.slice(0, k.length - 300)) delete trCache[x]; writeJSON(F.tr(), trCache); }
 async function translate(texts) {
   if (!hooks.bridge || !texts.length) return null;
   const out = [];
@@ -163,22 +196,24 @@ async function translate(texts) {
   }
   return out;
 }
-
 async function addTranslation(key, res) {
-  const c = loadCfg() || {};
-  if (c.translate === false || !res.lines.length) return;
-  const hasTr = res.lines.some((l) => l.tr);
-  // 網易雲的翻譯是簡體：請默默的 Claude 轉成繁體
-  if (hasTr) {
+  if ((web && web.cfg.tr === false) || !res.lines.length) return;
+  const cache = trLoad();
+  if (res.lines.some((l) => l.tr)) {           // 網易雲附的翻譯是簡體：轉成繁體
     if (!SIMP.test(res.lines.map((l) => l.tr || '').join(''))) return;
-    const cache = trLoad(), ck = key + '|t|' + res.label;
+    const ck = key + '|t|' + res.label;
     let tr = cache[ck];
-    if (!tr) { const idx = res.lines.map((l, i) => (l.tr ? i : -1)).filter((i) => i >= 0); const conv = await translate(idx.map((i) => res.lines[i].tr)); if (!conv) return; tr = res.lines.map((l) => l.tr || ''); idx.forEach((i, k) => { tr[i] = conv[k]; }); cache[ck] = tr; trSave(); }
+    if (!tr) {
+      const idx = res.lines.map((l, i) => (l.tr ? i : -1)).filter((i) => i >= 0);
+      const conv = await translate(idx.map((i) => res.lines[i].tr));
+      if (!conv) return;
+      tr = res.lines.map((l) => l.tr || ''); idx.forEach((i, k) => { tr[i] = conv[k]; });
+      cache[ck] = tr; trSave();
+    }
     if (key === curKey) send('dancer:tr', { key, tr });
     return;
   }
   if (!LY.needsTranslation(res.lines)) return;
-  const cache = trLoad();
   const ck = key + '|' + res.label;
   let tr = cache[ck];
   if (!tr) {
@@ -189,82 +224,97 @@ async function addTranslation(key, res) {
   }
   if (key === curKey) send('dancer:tr', { key, tr });
 }
-
+const choices = () => readJSON(F.choices(), {});
+function setChoice(key, v) { const c = choices(); c[key] = { ...(c[key] || {}), ...v }; const k = Object.keys(c); if (k.length > 500) delete c[k[0]]; writeJSON(F.choices(), c); }
+function sendLyrics(key, res, offset) {
+  lyInfo = { off: offset || 0 };
+  send('dancer:lyrics', { key, lines: res.lines, word: res.word, label: res.label, synced: res.synced !== false, offset: offset || 0 });
+  addTranslation(key, res);
+}
 async function loadLyrics(p) {
   const token = ++lyToken, key = p.key;
   send('dancer:lyrics', { key, lines: [], loading: true, label: '' });
-  const c = loadCfg() || {};
-  const saved = (c.choices || {})[key];
+  const saved = choices()[key];
   let res = null;
   try {
-    if (saved && saved.lrcText) { const lines = LY.parseLrc(saved.lrcText); res = { lines, word: lines.some((l) => l.words), label: '本機 .lrc 檔', synced: true }; }
+    if (saved && saved.lrcText) { const lines = LY.parseLrc(saved.lrcText); res = { lines, word: lines.some((l) => l.words), label: '你的 .lrc 檔', synced: true }; }
     else if (saved && saved.item) { const r = await LY.fetchItem(saved.item); res = { ...r, label: `${saved.item.title}（你選的）`, synced: true }; }
     else res = await LY.auto(p, hooks.media);
   } catch { res = null; }
   if (token !== lyToken) return;
-  const offset = saved && saved.offset || 0;
-  if (!res || !res.lines.length) { send('dancer:lyrics', { key, lines: [], none: true, label: '', offset }); return; }
-  send('dancer:lyrics', { key, lines: res.lines, word: res.word, label: res.label, synced: res.synced !== false, offset });
-  addTranslation(key, res);
+  const offset = (saved && saved.offset) || 0;
+  if (!res || !res.lines.length) { lyInfo = { off: offset }; send('dancer:lyrics', { key, lines: [], none: true, label: '', offset }); return; }
+  sendLyrics(key, res, offset);
+}
+
+// ---------- 網頁叫外殼做事（影音指令佇列裡 op 以 dance: 開頭的） ----------
+async function rpc(it) {
+  const op = String(it.op || '').slice(6);
+  switch (op) {
+    case 'search': return { list: (await LY.search(String(it.q || '').slice(0, 80))).map((x) => ({ ...x, lrc: undefined })) };
+    case 'pick': {
+      const item = it.item; if (!item || !item.id || !curKey) return { err: '現在沒有在播的歌' };
+      const r = await LY.fetchItem(item);
+      if (!r.lines.length) return { err: '這個版本沒有可以同步的歌詞，換一個試試' };
+      const label = `${item.title}（${LY.SRC[item.source] || ''}）`;
+      setChoice(curKey, { item: { source: item.source, id: item.id, title: item.title, artist: item.artist, duration: item.duration }, lrcText: undefined });
+      ++lyToken; sendLyrics(curKey, { ...r, label, synced: true }, (choices()[curKey] || {}).offset || 0);
+      return { ok: true, label };
+    }
+    case 'lrc': {
+      if (!curKey) return { err: '現在沒有在播的歌' };
+      const text = String(it.text || '').slice(0, 200000), lines = LY.parseLrc(text);
+      if (!lines.length) return { err: '這個檔案裡沒有時間標記，不是 .lrc 歌詞' };
+      setChoice(curKey, { lrcText: text, item: undefined });
+      ++lyToken; sendLyrics(curKey, { lines, word: lines.some((l) => l.words), label: '你的 .lrc 檔', synced: true }, (choices()[curKey] || {}).offset || 0);
+      return { ok: true };
+    }
+    case 'offset': {
+      if (!curKey) return { err: '現在沒有在播的歌' };
+      const v = Math.round(((lyInfo.off || 0) + (+it.d || 0)) * 10) / 10;
+      lyInfo.off = v; setChoice(curKey, { offset: v }); send('dancer:offset', v);
+      return { ok: true, offset: v };
+    }
+    case 'op': {
+      const o = String(it.o || '');
+      if (o === 'tv' || o === 'browse') return hooks.media.op(hooks.media.isOpen() ? { op: 'mode', mode: o } : { op: 'open', site: 'ytm', mode: o });
+      const p = cur; if (!p) return { err: '現在沒有在播的歌' };
+      if (p.kind === 'momo') return hooks.media.op({ op: o });
+      if (o === 'like') return { err: '瀏覽器裡的歌要在網頁上按讚' };
+      smtcCtl(p.app, o); return { ok: true };
+    }
+    case 'lineup': send('dancer:line-up'); return { ok: true };
+    case 'audio': send('dancer:audio-retry'); return { ok: true };
+  }
+  return { err: '不認得的指令' };
+}
+// 給網頁顯示的狀態
+function state() {
+  const p = cur;
+  return {
+    p: p ? { title: p.title, artist: p.artist, from: p.from, kind: p.kind, liked: p.liked, paused: p.paused, dur: Math.round(p.dur || 0), cur: Math.round(Math.min(p.dur || 1e9, p.cur + (p.paused ? 0 : Math.max(0, (Date.now() - p.at) / 1000)))) } : null,
+    ly: report.ly, off: lyInfo.off || 0, audio: report.audio, on: on()
+  };
 }
 
 // ---------- IPC ----------
 function wire() {
-  const on = (ch, f) => ipcMain.on(ch, (e, d) => { if (win && e.sender === win.webContents) f(d); });
-  const handle = (ch, f) => ipcMain.handle(ch, (e, ...a) => (win && e.sender === win.webContents ? f(...a) : null));
-  on('dancer:ignore', (v) => { if (!win) return; win.setIgnoreMouseEvents(!!v, { forward: true }); if (!v) win.focus(); });
-  handle('dancer:get-config', () => loadCfg());
-  on('dancer:save-config', (c) => saveCfg(c));
-  on('dancer:hide', () => { const c = loadCfg() || {}; c.enabled = false; writeJSON(cfgFile(), c); destroy(); hooks.onToggle && hooks.onToggle(false); });
-  handle('dancer:import', async () => {
-    win.setIgnoreMouseEvents(false);
-    const r = await dialog.showOpenDialog(win, { title: '選擇 OC 圖片（建議去背 PNG）', properties: ['openFile', 'multiSelections'], filters: [{ name: '圖片', extensions: ['png', 'webp', 'gif', 'jpg', 'jpeg'] }] });
-    if (r.canceled) return [];
-    fs.mkdirSync(charDir(), { recursive: true });
-    return r.filePaths.map((src) => {
-      const ext = path.extname(src).toLowerCase(), name = path.basename(src, path.extname(src));
-      const file = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}${ext}`;
-      fs.copyFileSync(src, path.join(charDir(), file));
-      return { name, file, url: `momo://app/chars/${file}` };
-    });
-  });
-  on('dancer:delete-char', (file) => { try { if (file && !file.includes('/') && !file.includes('\\')) fs.unlinkSync(path.join(charDir(), file)); } catch {} });
-  handle('dancer:open-lrc', async () => {
-    win.setIgnoreMouseEvents(false);
-    const r = await dialog.showOpenDialog(win, { title: '選擇歌詞檔 (.lrc)', properties: ['openFile'], filters: [{ name: 'LRC 歌詞', extensions: ['lrc', 'txt'] }] });
-    if (r.canceled || !r.filePaths[0]) return null;
-    return fs.readFileSync(r.filePaths[0], 'utf8');
-  });
-  handle('dancer:search', (q) => LY.search(q));
-  handle('dancer:pick', async (item) => {
-    const r = await LY.fetchItem(item);
-    const res = { ...r, label: `${item.title}（${LY.SRC[item.source]}）`, synced: true };
-    if (curKey) { const c = loadCfg() || {}; c.choices = c.choices || {}; c.choices[curKey] = { item: { ...item, lrc: undefined }, offset: (c.choices[curKey] || {}).offset || 0 }; writeJSON(cfgFile(), c); }
-    addTranslation(curKey, res);
-    return { key: curKey, lines: res.lines, word: res.word, label: res.label, synced: true };
-  });
-  handle('dancer:lrc-text', (text) => {
-    const lines = LY.parseLrc(text);
-    if (curKey) { const c = loadCfg() || {}; c.choices = c.choices || {}; c.choices[curKey] = { lrcText: text, offset: 0 }; writeJSON(cfgFile(), c); }
-    return { key: curKey, lines, word: lines.some((l) => l.words), label: '本機 .lrc 檔', synced: true };
-  });
-  on('dancer:offset', (v) => { if (!curKey) return; const c = loadCfg() || {}; c.choices = c.choices || {}; c.choices[curKey] = { ...(c.choices[curKey] || {}), offset: +v || 0 }; writeJSON(cfgFile(), c); });
-  handle('dancer:translate', (texts) => translate(Array.isArray(texts) ? texts.slice(0, 5) : []));
-  on('dancer:op', async (op) => {
-    const p = cur;
-    if (op === 'tv' || op === 'browse') { hooks.media.op(hooks.media.isOpen() ? { op: 'mode', mode: op } : { op: 'open', site: 'ytm', mode: op }); return; }
-    if (op === 'open') { hooks.media.op({ op: 'open', site: 'ytm' }); return; }
-    if (!p) return;
-    if (p.kind === 'momo') { const r = await hooks.media.op({ op }).catch(() => null); if (r && r.err) send('dancer:status', r.err); }
-    else if (op !== 'like') smtcCtl(p.app, op);
-  });
+  const onIpc = (ch, f) => ipcMain.on(ch, (e, d) => { if (win && e.sender === win.webContents) f(d); });
+  onIpc('dancer:ready', () => { ready = true; pushConfig(); pushMedia(true); });
+  onIpc('dancer:ignore', (v) => { if (!win) return; win.setIgnoreMouseEvents(!!v, { forward: true }); if (!v) win.focus(); });
+  onIpc('dancer:pos', (list) => { if (!Array.isArray(list)) return; const pos = readJSON(F.pos(), {}); for (const x of list) if (x && x.id) pos[x.id] = { x: +x.x || 0, y: +x.y || 0 }; writeJSON(F.pos(), pos); });
+  onIpc('dancer:settings', () => hooks.openSettings && hooks.openSettings());
+  onIpc('dancer:report', (r) => { if (r) report = { audio: !!r.audio, ly: String(r.ly || '').slice(0, 120), off: +r.off || 0 }; });
+  ipcMain.handle('dancer:translate', (e, texts) => (win && e.sender === win.webContents ? translate(Array.isArray(texts) ? texts.slice(0, 5) : []) : null));
 }
 
 // ---------- 對外 ----------
 function init(h) { hooks = h || {}; wire(); }
 function start() {
   stopped = false;
-  if (enabled()) create();
+  web = readJSON(F.web(), null);           // 上次的設定：默默網頁還沒連上（或離線）也能先跳
+  if (web) webSig = JSON.stringify(web);
+  if (on() && web && web.chars.length) create();
   startSmtc();
   setInterval(() => pushMedia(), 2000);
   screen.on('display-metrics-changed', () => { if (win && !win.isDestroyed()) win.setBounds(screen.getPrimaryDisplay().workArea); });
@@ -273,16 +323,9 @@ function stop() { stopped = true; try { smtcProc && smtcProc.kill(); } catch {} 
 // main.js 每 0.9 秒把默默影音視窗的狀態丟進來
 function feed(s) {
   if (!s || !s.title) { if (momo) { momo = null; pushMedia(); } return; }
-  const prev = momo && momo.thumbData;
-  momo = { ...s, thumbData: s.thumbData || prev || '' };
-  momoAt = Date.now();
+  momo = s; momoAt = Date.now();
   pushMedia();
 }
-function setEnabled(on) {
-  const c = loadCfg() || {}; c.enabled = !!on; writeJSON(cfgFile(), c);
-  if (on) create(); else destroy();
-}
-function openPanel() { if (!enabled()) setEnabled(true); create(); if (win.webContents.isLoading()) win.webContents.once('did-finish-load', () => send('dancer:open-panel')); else send('dancer:open-panel'); }
-function lineUp() { send('dancer:line-up'); }
+const isRpc = (it) => it && typeof it.op === 'string' && it.op.startsWith('dance:');
 
-module.exports = { init, start, stop, feed, setEnabled, enabled, openPanel, lineUp };
+module.exports = { init, start, stop, feed, setConfig, rpc, isRpc, state };

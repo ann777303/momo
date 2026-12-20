@@ -8,7 +8,7 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 13;
+const SHELL_VERSION = 14;
 const media = require('./media');
 const off = require('./offline');
 const dancer = require('./dancer/dancer');   // OC 跳舞：取代原本的像素音響
@@ -67,6 +67,7 @@ function createAppWin(m = 'online') {
   appWin.webContents.on('did-frame-navigate', () => { frame = null; });
 }
 const showApp = () => { appWin.show(); appWin.focus(); };
+async function openDance() { showApp(); await bridge("cmd('tab','dance')"); }
 
 // ---------- 離線版切換 ----------
 function swapWin(m) {
@@ -211,7 +212,6 @@ function petWide(on) {
 media.init({
   onMode: (m, hb) => {
     petWide(false);                         // 不再展開像素音響，改由 OC 跳舞接手
-    if (m === 'music') { if (!dancer.enabled()) dancer.setEnabled(true); refreshTray(); }
     if (m === 'tv' && petWin && !petWin.isDestroyed()) { const pb = petWin.getBounds(); petWin.setBounds({ x: Math.max(0, hb.x - pb.width + 10), y: hb.y + hb.height - pb.height, width: pb.width, height: pb.height }); if (cfg.showPet) petWin.showInactive(); }
   },
   onState: s => { if (!s) { mState = null; petWide(false); dancer.feed(null); bridge('mstate(null)'); } },
@@ -224,14 +224,18 @@ async function pollMedia() {
   if (mBusy) return; mBusy = true;
   try {
     const q = await bridge(`mediaq(${SHELL_VERSION})`);
-    if (Array.isArray(q)) for (const it of q.slice(0, 5)) media.op(it).catch(e => ({ err: String(e.message || e) })).then(r => bridge(`mediares(${JSON.stringify(it.id)},${JSON.stringify(r || {})})`));
+    if (Array.isArray(q)) for (const it of q.slice(0, 5)) (dancer.isRpc(it) ? dancer.rpc(it) : media.op(it)).catch(e => ({ err: String(e.message || e) })).then(r => bridge(`mediares(${JSON.stringify(it.id)},${JSON.stringify(r || {})})`));
     if (media.isOpen()) {
       const s = await media.state();
       dancer.feed(s);
       if (s) { if (s.thumbData) mThumb = s.thumbData; delete s.thumbData; const sent = JSON.stringify(s); if (sent !== JSON.stringify(mState)) { mState = s; await bridge(`mstate(${JSON.stringify({ ...s, thumbData: mThumb })})`); } }
     }
+    // OC 跳舞的狀態給默默的「OC 跳舞」分頁
+    const ds = JSON.stringify(dancer.state());
+    if (ds !== lastDs) { lastDs = ds; await bridge(`dstate?.(${ds})`); }
   } finally { mBusy = false; }
 }
+let lastDs = '';
 ipcMain.on('pet:poke', () => bridge("cmd('poke')"));
 ipcMain.on('pet:pet', () => bridge("cmd('pet')"));
 
@@ -246,6 +250,7 @@ async function syncPet() {
   }
   if (missCount >= 0) { missCount = -1; checkShell(); }
   await refreshOverlay();
+  dancer.setConfig(await bridge('dance?.()'));   // OC 跳舞的設定和角色存在默默的資料裡
   const imgs = {};
   for (const [w, k] of [['cur', s.key], ['blink', s.blink], ['talk', s.talk], ['room', s.room]]) {
     if (k !== lastKeys[w]) { imgs[w] = k ? await bridge(`img(${JSON.stringify(w)})`) : ''; lastKeys[w] = k; }
@@ -326,11 +331,7 @@ function menuItems() {
       ? { label: '試著連上網路', click: async () => { if (await off.online(PET_URL)) goOnline(); else note('還是連不上網路，等一下再試。'); } }
       : { label: '更新離線版' + (off.lastAt() ? `（上次 ${new Date(off.lastAt()).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）` : ''), click: () => refreshOffline(true) },
     { label: '影音視窗', click: () => media.op({ op: 'open', site: 'ytm' }) },
-    { label: 'OC 跳舞', submenu: [
-      { label: '打開設定', click: () => dancer.openPanel() },
-      { label: '角色排排站', enabled: dancer.enabled(), click: () => dancer.lineUp() },
-      { label: '顯示跳舞的 OC', type: 'checkbox', checked: dancer.enabled(), click: m => { dancer.setEnabled(m.checked); refreshTray(); } }
-    ] },
+    { label: 'OC 跳舞', click: openDance },
     { label: '開機時自動啟動', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: m => app.setLoginItemSettings({ openAtLogin: m.checked, args: ['--hidden'] }) },
     { label: '顯示 Claude 的頁面外框', type: 'checkbox', checked: !!cfg.chrome, enabled: mode === 'online', click: m => { cfg.chrome = m.checked; saveCfg(); frame = null; appWin.loadURL(PET_URL); } },
     { label: '回到默默／重新整理', click: () => { frame = null; overlayV = ''; appWin.loadURL(mode === 'offline' ? off.OFF_URL : PET_URL); } },
@@ -359,7 +360,7 @@ app.whenReady().then(() => {
   setInterval(pollMedia, 900);
   setInterval(readSys, 5000); setTimeout(readSys, 3000);
   setupUpdater();
-  dancer.init({ media, bridge, onToggle: () => refreshTray() });
+  dancer.init({ media, bridge, openSettings: openDance });
   dancer.start();
   setInterval(checkDue, 30000);
   // 離線版：載入後 40 秒更新一次，之後每 20 分鐘

@@ -5,24 +5,17 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const fmt = (s) => { if (!isFinite(s) || s < 0) s = 0; return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
 
-const DEFAULTS = {
-  chars: [], mode: 'groove', amp: 1, sync: false, move: 'single', showBubble: true, bubbleChar: null,
-  panel: { x: null, y: null }, karaoke: true, translate: true, asr: true, asrLang: 'auto', welcomed: false
-};
-let cfg = null;
+// 設定和角色都來自默默的「OC 跳舞」分頁；這個視窗只負責讓角色在桌面上跳、冒歌詞泡泡
+let cfg = { chars: [], mode: 'groove', amp: 1, sync: false, move: 'single', showBubble: true, bubbleChar: null, karaoke: true, translate: true, asr: true, asrLang: 'auto' };
 const views = new Map();
-let saveTimer = null;
-function saveSoon() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { const { choices, enabled, ...c } = cfg; D.send('dancer:save-config', c); }, 300);
-}
+function savePos(list) { D.send('dancer:pos', list.map((c) => ({ id: c.id, x: Math.round(c.x), y: Math.round(c.y) }))); }
 
 // ================= 滑鼠穿透 =================
 let ignoring = true, dragging = false;
 function setIgnore(v) { if (v === ignoring) return; ignoring = v; D.send('dancer:ignore', v); }
 document.addEventListener('mousemove', (e) => {
   if (dragging) return;
-  setIgnore(!(e.target instanceof Element && e.target.closest('.char, .hit')));
+  setIgnore(!(e.target instanceof Element && e.target.closest('.char')));
 });
 document.addEventListener('mouseleave', () => { if (!dragging) setIgnore(true); });
 
@@ -62,142 +55,17 @@ function bindDrag(el, c) {
     const dx = e.clientX - st.sx, dy = e.clientY - st.sy;
     st.items.forEach(({ g, x, y }) => { g.x = clamp(x + dx, 20, innerWidth - 20); g.y = clamp(y + dy, 60, innerHeight); placeChar(g); });
   });
-  const end = () => { if (!st) return; st = null; dragging = false; el.classList.remove('dragging'); saveSoon(); };
+  const end = () => { if (!st) return; const moved = st.items.map((x) => x.g); st = null; dragging = false; el.classList.remove('dragging'); savePos(moved); };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
-  el.addEventListener('contextmenu', (e) => { e.preventDefault(); openPanel(e.clientX, e.clientY); });
+  el.addEventListener('contextmenu', (e) => { e.preventDefault(); D.send('dancer:settings'); });
 }
 function lineUp() {
   let x = innerWidth - 40;
   [...cfg.chars].reverse().forEach((c) => { const w = c.size * 0.9; c.x = clamp(x - w / 2, 20, innerWidth - 20); c.y = innerHeight - 10; x -= w + 10; placeChar(c); });
-  saveSoon();
+  savePos(cfg.chars);
 }
-function renderCharList() {
-  const ul = $('#charList');
-  ul.textContent = '';
-  $('#charCount').textContent = cfg.chars.length;
-  if (!cfg.chars.length) {
-    const li = document.createElement('li'); li.className = 'empty';
-    li.textContent = '還沒有 OC。按「匯入 OC」選一張或好幾張去背 PNG。';
-    ul.appendChild(li);
-  }
-  cfg.chars.forEach((c) => {
-    const li = document.createElement('li');
-    const thumb = document.createElement('img'); thumb.src = c.url; thumb.alt = '';
-    const meta = document.createElement('div'); meta.className = 'meta';
-    const name = document.createElement('input'); name.type = 'text'; name.value = c.name; name.setAttribute('aria-label', '角色名字');
-    name.addEventListener('input', () => { c.name = name.value; styleChar(c); renderBubbleSelect(); saveSoon(); });
-    const size = document.createElement('input'); size.type = 'range'; size.min = 60; size.max = 420; size.value = c.size; size.setAttribute('aria-label', '大小');
-    size.addEventListener('input', () => { c.size = +size.value; styleChar(c); saveSoon(); });
-    meta.append(name, size);
-    const flip = document.createElement('button'); flip.type = 'button'; flip.className = 'ghost small'; flip.textContent = '翻轉';
-    flip.addEventListener('click', () => { c.flip = !c.flip; styleChar(c); saveSoon(); });
-    const del = document.createElement('button'); del.type = 'button'; del.className = 'ghost small'; del.textContent = '刪除';
-    del.addEventListener('click', () => {
-      cfg.chars = cfg.chars.filter((x) => x.id !== c.id);
-      D.send('dancer:delete-char', c.file);
-      if (cfg.bubbleChar === c.id) cfg.bubbleChar = null;
-      renderAllChars(); saveSoon();
-    });
-    li.append(thumb, meta, flip, del);
-    ul.appendChild(li);
-  });
-}
-function renderBubbleSelect() {
-  const sel = $('#selBubbleChar'); sel.textContent = '';
-  cfg.chars.forEach((c) => { const o = document.createElement('option'); o.value = c.id; o.textContent = c.name; sel.appendChild(o); });
-  if (!cfg.chars.find((c) => c.id === cfg.bubbleChar)) cfg.bubbleChar = cfg.chars[0]?.id || null;
-  sel.value = cfg.bubbleChar || '';
-}
-function renderAllChars() { renderStage(); renderCharList(); renderBubbleSelect(); }
-
-// ================= 面板 =================
-function openPanel(x, y) {
-  const p = $('#panel');
-  p.hidden = false;
-  const w = p.offsetWidth, h = p.offsetHeight;
-  let px = cfg.panel.x ?? innerWidth - w - 40, py = cfg.panel.y ?? innerHeight - h - 40;
-  if (x != null) { px = x - w - 20; if (px < 10) px = x + 20; py = y - h / 2; }
-  px = clamp(px, 10, innerWidth - w - 10); py = clamp(py, 10, innerHeight - h - 10);
-  p.style.left = `${px}px`; p.style.top = `${py}px`;
-  cfg.panel = { x: px, y: py };
-  updateNow(true);
-}
-function hidePanel() { $('#panel').hidden = true; setIgnore(true); }
-(function panelDrag() {
-  const head = $('#panelHead'); let st = null;
-  head.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
-    head.setPointerCapture(e.pointerId); dragging = true;
-    const p = $('#panel'); st = { sx: e.clientX, sy: e.clientY, x: p.offsetLeft, y: p.offsetTop };
-  });
-  head.addEventListener('pointermove', (e) => {
-    if (!st) return;
-    const p = $('#panel');
-    const x = clamp(st.x + e.clientX - st.sx, 0, innerWidth - p.offsetWidth), y = clamp(st.y + e.clientY - st.sy, 0, innerHeight - 40);
-    p.style.left = `${x}px`; p.style.top = `${y}px`; cfg.panel = { x, y };
-  });
-  const end = () => { if (st) { st = null; dragging = false; saveSoon(); } };
-  head.addEventListener('pointerup', end); head.addEventListener('pointercancel', end);
-})();
-
-function syncControls() {
-  document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === cfg.mode));
-  document.querySelectorAll('#moveSeg button').forEach((b) => b.classList.toggle('on', b.dataset.move === cfg.move));
-  $('#chkSync').checked = cfg.sync; $('#chkBubble').checked = cfg.showBubble;
-  $('#selAsrLang').value = cfg.asrLang || 'auto';
-  $('#chkKaraoke').checked = cfg.karaoke; $('#chkTr').checked = cfg.translate; $('#chkAsr').checked = cfg.asr;
-  $('#rngAmp').value = Math.round(cfg.amp * 100); $('#ampOut').textContent = `${Math.round(cfg.amp * 100)}%`;
-}
-
-function wirePanel() {
-  $('#btnHide').addEventListener('click', hidePanel);
-  $('#btnOff').addEventListener('click', () => D.send('dancer:hide'));
-  $('#btnImport').addEventListener('click', async () => {
-    const list = await D.invoke('dancer:import');
-    (list || []).forEach((f, i) => cfg.chars.push({ id: uid(), name: f.name, url: f.url, file: f.file, x: clamp(innerWidth / 2 + i * 150, 40, innerWidth - 40), y: innerHeight - 10, size: 170, flip: false }));
-    if (list && list.length) { renderAllChars(); saveSoon(); }
-  });
-  $('#btnLineUp').addEventListener('click', lineUp);
-  $('#modeSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { cfg.mode = b.dataset.mode; syncControls(); saveSoon(); } });
-  $('#moveSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { cfg.move = b.dataset.move; syncControls(); saveSoon(); } });
-  $('#chkSync').addEventListener('change', (e) => { cfg.sync = e.target.checked; saveSoon(); });
-  $('#chkBubble').addEventListener('change', (e) => { cfg.showBubble = e.target.checked; saveSoon(); });
-  $('#chkKaraoke').addEventListener('change', (e) => { cfg.karaoke = e.target.checked; ly.idx = -9; saveSoon(); });
-  $('#chkTr').addEventListener('change', (e) => { cfg.translate = e.target.checked; ly.idx = -9; saveSoon(); });
-  $('#chkAsr').addEventListener('change', (e) => { cfg.asr = e.target.checked; saveSoon(); lyricStatus(); });
-  $('#selAsrLang').addEventListener('change', (e) => { cfg.asrLang = e.target.value; saveSoon(); });
-  $('#rngAmp').addEventListener('input', (e) => { cfg.amp = e.target.value / 100; syncControls(); saveSoon(); });
-  $('#btnAmpReset').addEventListener('click', () => { cfg.amp = 1; syncControls(); saveSoon(); });
-  $('#selBubbleChar').addEventListener('change', (e) => { cfg.bubbleChar = e.target.value; saveSoon(); });
-  $('#btnOffMinus').addEventListener('click', () => shiftOffset(-0.5));
-  $('#btnOffPlus').addEventListener('click', () => shiftOffset(0.5));
-  $('#btnAudioRetry').addEventListener('click', initAudio);
-  document.querySelectorAll('[data-op]').forEach((b) => b.addEventListener('click', () => D.send('dancer:op', b.dataset.op)));
-  $('#lyricForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const q = $('#lyricQuery').value.trim(); if (!q) return;
-    const ul = $('#lyricResults');
-    ul.innerHTML = '<li class="empty">搜尋中…</li>';
-    const res = (await D.invoke('dancer:search', q)) || [];
-    ul.textContent = '';
-    if (!res.length) { ul.innerHTML = '<li class="empty">找不到，換個關鍵字試試</li>'; return; }
-    res.forEach((r) => {
-      const li = document.createElement('li'), b = document.createElement('button');
-      b.type = 'button';
-      b.append(document.createTextNode(`${r.title}  ${r.artist}  `));
-      const sm = document.createElement('small'); sm.textContent = `${r.source === 'netease' ? '網易雲' : 'LRCLIB'} ${r.duration ? fmt(r.duration) : ''}`;
-      b.appendChild(sm);
-      b.addEventListener('click', async () => { setStatus('載入歌詞中…'); const d = await D.invoke('dancer:pick', r); if (d) applyLyrics({ ...d, offset: ly.offset }); });
-      li.appendChild(b); ul.appendChild(li);
-    });
-  });
-  $('#btnLrc').addEventListener('click', async () => {
-    const text = await D.invoke('dancer:open-lrc'); if (!text) return;
-    const d = await D.invoke('dancer:lrc-text', text); if (d) applyLyrics(d);
-  });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hidePanel(); });
-}
+function renderAllChars() { renderStage(); }
 
 // ================= 系統聲音 → 節拍 =================
 let audio = { ok: false };
@@ -218,11 +86,10 @@ async function initAudio() {
     mute.gain.value = 0; src.connect(tap); tap.connect(mute); mute.connect(ctx.destination);
     tap.onaudioprocess = (ev) => asrFeed(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
     audio = { ok: true, ctx, an, stream, freq: new Uint8Array(an.frequencyBinCount), time: new Float32Array(an.fftSize) };
-    track.addEventListener('ended', () => { audio.ok = false; $('#audioWarn').hidden = false; });
-    $('#audioWarn').hidden = true;
+    track.addEventListener('ended', () => { audio.ok = false; });
   } catch (err) {
     console.warn('audio capture failed', err);
-    audio.ok = false; $('#audioWarn').hidden = false;
+    audio.ok = false;
   }
 }
 
@@ -283,32 +150,12 @@ D.on('dancer:media', (p) => {
 });
 
 let tick = 0;
-function updateNow(force) {
-  if ($('#panel').hidden && !force) return;
-  const p = media.p;
-  const cover = $('#cover');
-  if (!p) {
-    $('#nowTitle').textContent = '還沒有在播音樂';
-    $('#nowMeta').textContent = '在默默的影音視窗或瀏覽器播 YouTube、Bilibili';
-    $('#nowBar').style.width = '0'; cover.hidden = true; $('#btnPP').textContent = '▶';
-  } else {
-    const pos = currentPos();
-    $('#nowTitle').textContent = p.artist ? `${p.title}（${p.artist}）` : p.title;
-    $('#nowMeta').textContent = `${p.from} ${media.playing ? '播放中' : '暫停'}，${fmt(pos)}${p.dur > 0 ? ' / ' + fmt(p.dur) : ''}`;
-    $('#nowBar').style.width = p.dur > 0 ? `${clamp((pos / p.dur) * 100, 0, 100)}%` : '0';
-    if (p.thumb) { if (cover.src !== p.thumb) cover.src = p.thumb; cover.hidden = false; } else cover.hidden = true;
-    $('#btnPP').textContent = media.playing ? '❚❚' : '▶';
-    $('#btnLike').hidden = p.kind !== 'momo';
-    $('#btnLike').classList.toggle('on', !!p.liked);
-  }
-  $('#meter').style.width = `${Math.round(A.level * 100)}%`;
-}
-
 // ================= 歌詞 =================
 const ly = { key: '', lines: [], word: false, label: '', synced: true, offset: 0, idx: -9, loading: false, none: false, spans: [], cur: null };
 let statusMsg = '', statusAt = 0;
-function setStatus(t) { statusMsg = t; statusAt = Date.now(); lyricStatus(); }
-function lyricStatus() {
+function setStatus(t) { statusMsg = t; statusAt = Date.now(); }
+function lyricStatus() { return statusText(); }
+function statusText() {
   let t;
   if (statusMsg && Date.now() - statusAt < 6000) t = statusMsg;
   else if (!media.p) t = '等待歌曲';
@@ -316,27 +163,20 @@ function lyricStatus() {
   else if (ly.lines.length) t = `歌詞：${ly.label}${ly.word ? '，有逐字時間' : ''}`;
   else if (cfg.asr) t = asr.status || '找不到歌詞，改用即時聽寫（會比歌聲慢幾秒）';
   else t = '找不到歌詞，可以在下面手動搜尋';
-  $('#lyricStatus').textContent = t;
+  return t;
 }
 function applyLyrics(d) {
   if (d.key && media.key && d.key !== media.key) return;
   ly.key = d.key; ly.lines = d.lines || []; ly.word = !!d.word; ly.label = d.label || ''; ly.synced = d.synced !== false;
   ly.loading = !!d.loading; ly.none = !!d.none; ly.idx = -9;
   if ('offset' in d) ly.offset = d.offset || 0;
-  $('#offOut').textContent = `${ly.offset > 0 ? '+' : ''}${ly.offset.toFixed(1)}s`;
   if (d.loading || d.none) { asr.lines = []; }
-  if (media.p && !d.loading) $('#lyricQuery').value = cleanTitle(media.p.title);
-  lyricStatus();
 }
 D.on('dancer:lyrics', applyLyrics);
 D.on('dancer:tr', (d) => { if (d.key !== ly.key || !Array.isArray(d.tr)) return; ly.lines.forEach((l, i) => { if (d.tr[i]) l.tr = d.tr[i]; }); ly.idx = -9; setStatus('歌詞翻譯好了'); });
 D.on('dancer:status', setStatus);
+D.on('dancer:offset', (v) => { ly.offset = +v || 0; ly.idx = -9; });
 
-function shiftOffset(d) {
-  ly.offset = Math.round((ly.offset + d) * 10) / 10;
-  $('#offOut').textContent = `${ly.offset > 0 ? '+' : ''}${ly.offset.toFixed(1)}s`;
-  ly.idx = -9; D.send('dancer:offset', ly.offset);
-}
 function cleanTitle(t) {
   let s = String(t || '');
   const m = s.match(/[「『]([^」』]+)[」』]/); if (m) return m[1];
@@ -424,15 +264,14 @@ function asrWorker() {
       asr.files[m.file] = [m.loaded || 0, m.total || 0];
       const L = Object.values(asr.files).reduce((a, x) => a + x[0], 0), T = Object.values(asr.files).reduce((a, x) => a + x[1], 0);
       asr.status = T ? `第一次使用，下載辨識模型中 ${Math.round((L / T) * 100)}%（只要下載一次）` : '準備辨識模型中…';
-      lyricStatus();
-    } else if (m.type === 'ready') { asr.status = '即時聽寫中（會比歌聲慢幾秒）'; lyricStatus(); }
+    } else if (m.type === 'ready') { asr.status = '即時聽寫中（會比歌聲慢幾秒）'; }
     else if (m.type === 'result') { asr.busy = false; asr.fails = 0; asrResult(m.out, m.start, m.sent); }
     else if (m.type === 'error') {
       asr.busy = false; asr.fails++;
-      asr.status = `即時聽寫出錯：${m.msg}`; lyricStatus();
+      asr.status = `即時聽寫出錯：${m.msg}`;
     }
   };
-  asr.worker.onerror = () => { asr.busy = false; asr.fails++; asr.status = '即時聽寫沒辦法啟動'; lyricStatus(); };
+  asr.worker.onerror = () => { asr.busy = false; asr.fails++; asr.status = '即時聽寫沒辦法啟動'; };
   return asr.worker;
 }
 
@@ -496,19 +335,21 @@ function frame(nowMs) {
   analyze(dt, t);
   cfg.chars.forEach((c, i) => { const v = views.get(c.id); if (v) v.body.style.transform = motion(i, t); });
   updateBubble();
-  if (++tick % 15 === 0) { updateNow(); lyricStatus(); }
+  if (++tick % 60 === 0) D.send('dancer:report', { audio: !!audio.ok, ly: statusText(), off: ly.offset });
   requestAnimationFrame(frame);
 }
 
-(async function init() {
-  const saved = await D.invoke('dancer:get-config');
-  cfg = { ...DEFAULTS, ...(saved || {}) };
-  cfg.panel = cfg.panel || { x: null, y: null };
-  cfg.chars = (cfg.chars || []).map((c) => ({ ...c, x: clamp(c.x, 20, innerWidth - 20), y: clamp(c.y, 60, innerHeight) }));
-  renderAllChars(); syncControls(); wirePanel();
-  D.on('dancer:open-panel', () => openPanel());
-  D.on('dancer:line-up', lineUp);
-  if (!cfg.welcomed || !cfg.chars.length) { cfg.welcomed = true; saveSoon(); openPanel(); }
-  initAudio();
-  requestAnimationFrame(frame);
-})();
+// 默默傳來的設定（含已經存到這台電腦的角色圖）
+D.on('dancer:config', (c) => {
+  if (!c) return;
+  const keep = new Map(cfg.chars.map((x) => [x.id, x]));
+  cfg = { ...cfg, ...c, chars: (c.chars || []).map((x) => { const o = keep.get(x.id); return { ...x, x: clamp(x.x ?? o?.x ?? innerWidth - 160, 20, innerWidth - 20), y: clamp(x.y ?? o?.y ?? innerHeight - 10, 60, innerHeight) }; }) };
+  if (!cfg.chars.find((x) => x.id === cfg.bubbleChar)) cfg.bubbleChar = cfg.chars[0]?.id || null;
+  ly.idx = -9;
+  renderAllChars();
+});
+D.on('dancer:line-up', lineUp);
+D.on('dancer:audio-retry', initAudio);
+initAudio();
+requestAnimationFrame(frame);
+D.send('dancer:ready');
