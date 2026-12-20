@@ -8,11 +8,10 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 12;
+const SHELL_VERSION = 13;
 const media = require('./media');
 const off = require('./offline');
-const lyrics = require('./lyrics');
-let lastLyr = null;
+const dancer = require('./dancer/dancer');   // OC 跳舞：取代原本的像素音響
 const PET_URL = process.env.PET_URL || 'https://claude.ai/artifact/6PUxrm536NpmWUss4AqBKr';
 const SIZES = { 小: [210, 300], 中: [250, 360], 大: [300, 430] };
 
@@ -171,7 +170,7 @@ function createPetWin() {
   petWin.setAlwaysOnTop(true, 'screen-saver');
   petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   petWin.loadFile('pet.html');               // 網頁還沒連上前的暫時畫面
-  petWin.webContents.on('did-finish-load', () => { lastKeys = {}; setTimeout(() => { if (lastLyr && petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:lyrics', lastLyr); }, 1200); });
+  petWin.webContents.on('did-finish-load', () => { lastKeys = {}; });
   petWin.once('ready-to-show', () => { if (cfg.showPet) petWin.showInactive(); });
 }
 async function refreshOverlay() {
@@ -211,10 +210,11 @@ function petWide(on) {
 }
 media.init({
   onMode: (m, hb) => {
-    petWide(m === 'music');
+    petWide(false);                         // 不再展開像素音響，改由 OC 跳舞接手
+    if (m === 'music') { if (!dancer.enabled()) dancer.setEnabled(true); refreshTray(); }
     if (m === 'tv' && petWin && !petWin.isDestroyed()) { const pb = petWin.getBounds(); petWin.setBounds({ x: Math.max(0, hb.x - pb.width + 10), y: hb.y + hb.height - pb.height, width: pb.width, height: pb.height }); if (cfg.showPet) petWin.showInactive(); }
   },
-  onState: s => { if (!s) { mState = null; petWide(false); bridge('mstate(null)'); } },
+  onState: s => { if (!s) { mState = null; petWide(false); dancer.feed(null); bridge('mstate(null)'); } },
   onSummary: () => { showApp(); bridge("cmd('msum')"); },
 });
 ipcMain.on('pet:media-ui', (_, e) => media.uiEvent(e));
@@ -227,7 +227,7 @@ async function pollMedia() {
     if (Array.isArray(q)) for (const it of q.slice(0, 5)) media.op(it).catch(e => ({ err: String(e.message || e) })).then(r => bridge(`mediares(${JSON.stringify(it.id)},${JSON.stringify(r || {})})`));
     if (media.isOpen()) {
       const s = await media.state();
-      if (s && s.mode === 'music') lyrics.track(s, media, d => { lastLyr = d; if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:lyrics', d); });
+      dancer.feed(s);
       if (s) { if (s.thumbData) mThumb = s.thumbData; delete s.thumbData; const sent = JSON.stringify(s); if (sent !== JSON.stringify(mState)) { mState = s; await bridge(`mstate(${JSON.stringify({ ...s, thumbData: mThumb })})`); } }
     }
   } finally { mBusy = false; }
@@ -250,7 +250,9 @@ async function syncPet() {
   for (const [w, k] of [['cur', s.key], ['blink', s.blink], ['talk', s.talk], ['room', s.room]]) {
     if (k !== lastKeys[w]) { imgs[w] = k ? await bridge(`img(${JSON.stringify(w)})`) : ''; lastKeys[w] = k; }
   }
-  petWin.webContents.send('pet:state', { ...s, imgs, sys, media: media.isOpen() ? mState : null });
+  // 懸浮小窗不再顯示像素音響：把 music 模式藏起來（播放狀態改由 OC 跳舞顯示）
+  const pm = media.isOpen() && mState ? { ...mState, mode: mState.mode === 'music' ? 'bg' : mState.mode } : null;
+  petWin.webContents.send('pet:state', { ...s, imgs, sys, media: pm });
 }
 
 // ---------- 電量（網頁的小框架讀不到，由外殼從最上層讀） ----------
@@ -264,6 +266,7 @@ let updState = '';
 // 先把所有視窗、系統匣圖示收乾淨再交給安裝程式，避免出現「默默無法關閉」
 function shutdownAll() {
   quitting = true;
+  try { dancer.stop(); } catch {}
   try { if (tray) { tray.destroy(); tray = null; } } catch {}
   for (const w of BrowserWindow.getAllWindows()) { try { w.removeAllListeners('close'); w.destroy(); } catch {} }
 }
@@ -323,6 +326,11 @@ function menuItems() {
       ? { label: '試著連上網路', click: async () => { if (await off.online(PET_URL)) goOnline(); else note('還是連不上網路，等一下再試。'); } }
       : { label: '更新離線版' + (off.lastAt() ? `（上次 ${new Date(off.lastAt()).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）` : ''), click: () => refreshOffline(true) },
     { label: '影音視窗', click: () => media.op({ op: 'open', site: 'ytm' }) },
+    { label: 'OC 跳舞', submenu: [
+      { label: '打開設定', click: () => dancer.openPanel() },
+      { label: '角色排排站', enabled: dancer.enabled(), click: () => dancer.lineUp() },
+      { label: '顯示跳舞的 OC', type: 'checkbox', checked: dancer.enabled(), click: m => { dancer.setEnabled(m.checked); refreshTray(); } }
+    ] },
     { label: '開機時自動啟動', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: m => app.setLoginItemSettings({ openAtLogin: m.checked, args: ['--hidden'] }) },
     { label: '顯示 Claude 的頁面外框', type: 'checkbox', checked: !!cfg.chrome, enabled: mode === 'online', click: m => { cfg.chrome = m.checked; saveCfg(); frame = null; appWin.loadURL(PET_URL); } },
     { label: '回到默默／重新整理', click: () => { frame = null; overlayV = ''; appWin.loadURL(mode === 'offline' ? off.OFF_URL : PET_URL); } },
@@ -333,7 +341,7 @@ function menuItems() {
 function refreshTray() { tray.setContextMenu(Menu.buildFromTemplate(menuItems())); }
 
 app.on('second-instance', showApp);
-app.on('before-quit', () => { quitting = true; });
+app.on('before-quit', () => { quitting = true; dancer.stop(); });
 app.on('will-quit', () => { for (const w of BrowserWindow.getAllWindows()) { try { w.destroy(); } catch {} } });
 app.on('window-all-closed', e => e.preventDefault());
 
@@ -351,6 +359,8 @@ app.whenReady().then(() => {
   setInterval(pollMedia, 900);
   setInterval(readSys, 5000); setTimeout(readSys, 3000);
   setupUpdater();
+  dancer.init({ media, bridge, onToggle: () => refreshTray() });
+  dancer.start();
   setInterval(checkDue, 30000);
   // 離線版：載入後 40 秒更新一次，之後每 20 分鐘
   setTimeout(() => refreshOffline(false), 40000); setInterval(() => refreshOffline(false), 20 * 60e3);
