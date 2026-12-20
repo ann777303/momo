@@ -1,18 +1,20 @@
 {
   "name": "pet-room",
   "productName": "默默",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "把默默放到桌面最上層，並用系統通知提醒待辦",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "dist:win": "electron-builder --win nsis",
     "dist:mac": "electron-builder --mac dmg",
-    "release": "electron-builder --win --publish always"
+    "release": "electron-builder --win --publish always",
+    "postinstall": "node scripts/vendor.js"
   },
   "devDependencies": {
     "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "@huggingface/transformers": "4.3.2"
   },
   "build": {
     "appId": "tw.petroom.desktop",
@@ -26,7 +28,8 @@
       "media.js",
       "offline.js",
       "preload-off.js",
-      "lyrics.js"
+      "dancer/**/*",
+      "vendor/**/*"
     ],
     "icon": "icon.png",
     "win": {
