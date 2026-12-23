@@ -18,6 +18,14 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-audit --no-fund
+      # 先建好發布頁：新版 electron-builder 會同時上傳多個檔案，各自搶著建立同一個發布頁會失敗（少了 latest.yml 就不能自動更新）
+      - name: 準備發布頁
+        shell: bash
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          gh release view "$v" >/dev/null 2>&1 || gh release create "$v" --title "${v#v}" --notes "" --target "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: 打包 Windows 安裝檔並發布到 Releases
         run: npx electron-builder --win --publish always
         env:
