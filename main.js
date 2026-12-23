@@ -8,7 +8,7 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 14;
+const SHELL_VERSION = 15;
 const media = require('./media');
 const off = require('./offline');
 const dancer = require('./dancer/dancer');   // OC 跳舞：取代原本的像素音響
@@ -30,6 +30,17 @@ function saveCfg() { clearTimeout(saveT); saveT = setTimeout(() => { try { fs.wr
 let appWin, petWin, tray, quitting = false, frame = null, lastKeys = {}, missCount = 0, overlayV = '';
 let mode = 'online', offState = '', offSince = 0;   // online：開 claude.ai 上的默默；offline：開電腦裡存的離線版
 
+// ---------- 外部連結 ----------
+// 只有一般網頁連結才交給系統瀏覽器；file:、ms-msdt:、自訂協定這類會叫起電腦上其他程式的一律擋掉
+function openOutside(url) {
+  let u; try { u = new URL(String(url)); } catch { return false; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  shell.openExternal(u.href).catch(() => {});
+  return true;
+}
+const LOGIN_URL = /^https:\/\/(claude\.ai|accounts\.google\.com|appleid\.apple\.com)\//;
+const onNewWindow = ({ url }) => { if (LOGIN_URL.test(url)) return { action: 'allow' }; openOutside(url); return { action: 'deny' }; };
+
 // ---------- 主視窗（網頁） ----------
 const NET_ERR = new Set([-2, -7, -21, -100, -101, -102, -104, -105, -106, -109, -118, -130, -137, -138, -324]);
 function createAppWin(m = 'online') {
@@ -47,7 +58,7 @@ function createAppWin(m = 'online') {
   frame = null; overlayV = ''; lastKeys = {};
   if (offline) {
     appWin.loadURL(off.OFF_URL);
-    appWin.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+    appWin.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
     return;
   }
   appWin.webContents.on('did-fail-load', (_, code, desc, url, isMain) => { if (isMain && NET_ERR.has(code)) goOffline('連不上網路'); });
@@ -56,10 +67,9 @@ function createAppWin(m = 'online') {
   const okHost = u => { try { const h = new URL(u).hostname; return h === 'claude.ai' || h.endsWith('.claude.ai') || h.endsWith('claudeusercontent.com'); } catch { return false; } };
   ses.setPermissionRequestHandler((wc, perm, cb, d) => cb(['media', 'audioCapture', 'speaker-selection', 'notifications', 'clipboard-sanitized-write'].includes(perm) && okHost(d && d.requestingUrl || wc.getURL())));
   appWin.loadURL(PET_URL);
-  appWin.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\/(claude\.ai|accounts\.google\.com|appleid\.apple\.com)\//.test(url)) return { action: 'allow' };
-    shell.openExternal(url); return { action: 'deny' };
-  });
+  appWin.webContents.setWindowOpenHandler(onNewWindow);
+  // 登入用的彈出視窗也套同一套規則
+  appWin.webContents.on('did-create-window', w => w.webContents.setWindowOpenHandler(onNewWindow));
   appWin.on('page-title-updated', e => e.preventDefault());
   appWin.webContents.on('did-navigate', (_, url) => { frame = null; backHome(url); });
   appWin.webContents.on('did-navigate-in-page', (_, url, isMain) => { if (isMain) backHome(url); });

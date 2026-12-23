@@ -1,7 +1,7 @@
 {
   "name": "pet-room",
   "productName": "默默",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "description": "把默默放到桌面最上層，並用系統通知提醒待辦",
   "main": "main.js",
   "scripts": {
@@ -12,8 +12,8 @@
     "postinstall": "node scripts/vendor.js"
   },
   "devDependencies": {
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
     "@huggingface/transformers": "4.3.2"
   },
   "build": {
@@ -63,6 +63,11 @@
     "executableName": "MoMo"
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.8.11"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
   }
 }
