@@ -1,6 +1,7 @@
-// OC 跳舞的歌詞：找有時間軸的歌詞，能逐字就逐字
+// 節奏的歌詞：找有時間軸的歌詞，能逐字就逐字
 // 順序：網易雲（常有逐字時間和中文翻譯）→ LRCLIB → 影片自己的字幕 → YouTube Music 的歌詞（沒有時間軸，平均分配）
 const { net } = require('electron');
+const s2t = require('opencc-js/cn2t').Converter({ from: 'cn', to: 'tw' }), t2s = require('opencc-js/t2cn').Converter({ from: 'tw', to: 'cn' });
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const CREDIT = /(版权|版權|管理方|录音作品|錄音作品|未经许可|未經許可)|^(作词|作曲|编曲|作詞|編曲|制作|製作|制作人|製作人|混音|母带|母帶|和声|和聲|吉他|贝斯|貝斯|鼓|出品|监制|監製|策划|策劃|录音|錄音|统筹|統籌|OP|SP|Lyricist|Composer|Arranger|Producer|Lyrics|Music)\s*[:：]/i;
@@ -13,6 +14,25 @@ async function getJSON(url, headers = {}) {
     if (!r.ok) return null;
     return await r.json();
   } catch { return null; } finally { clearTimeout(t); }
+}
+
+// ---------- 簡繁 ----------
+// 網易雲的歌詞幾乎都是簡體。整首沒有假名、韓文，而且有簡體才有的字，就轉成繁體；日文歌的漢字不能動
+const KANA = /[\u3040-\u30ff\uac00-\ud7af]/;
+const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++; return n; };
+const isSimp = (s) => { const a = String(s).replace(/[^\u3400-\u9fff]/g, ''); return !!a && diff(a, s2t(a)) > 3 * diff(a, t2s(a)); };
+const toTrad = (s) => (isSimp(s) ? s2t(s) : s);
+function tradLines(lines) {
+  const all = lines.map((l) => l.text).join('\n'), conv = !KANA.test(all) && isSimp(all);
+  const trS = isSimp(lines.map((l) => l.tr || '').join(''));
+  for (const l of lines) {
+    if (l.tr && trS) l.tr = s2t(l.tr);
+    if (!conv) continue;
+    const t = s2t(l.text);
+    if (l.words) { const src = l.words.map((w) => w.w).join(''), full = s2t(src); if (full.length === src.length) { let i = 0; for (const w of l.words) { const n = w.w.length; w.w = full.slice(i, i + n); i += n; } } else for (const w of l.words) w.w = s2t(w.w); }
+    l.text = t;
+  }
+  return lines;
 }
 
 // ---------- 解析 ----------
@@ -68,7 +88,7 @@ function finish(lines, trText) {
       if (m && m.text !== l.text) l.tr = m.text;
     }
   }
-  return L;
+  return tradLines(L);
 }
 
 // ---------- 搜尋字串 ----------
@@ -90,6 +110,13 @@ function buildQueries(s) {
   const parts = t.split(/\s+[-–]\s+|\s*\/\s*/).map((x) => x.trim()).filter(Boolean);
   if (parts.length >= 2) qs.push(`${parts[1]} ${parts[0]}`, parts[1], parts[0]);
   else { if (a) qs.push(`${t} ${a}`); qs.push(t); }
+  // 有些官方標題把歌名放在括號裡，例如「歌手【歌名 English】Official MV」
+  for (const m of String(s.title || '').matchAll(/[【\[〖]([^】\]〗]+)[】\]〗]/g)) {
+    const x = m[1].replace(/\b(official|music|video|mv|m\/v|pv|lyrics?|audio|hd|4k|live)\b/ig, ' ').trim();
+    if (!x || /字幕|歌詞|歌词|中字|高音|完整|官方/.test(x)) continue;
+    const han = (x.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+/g) || []).join(' ');
+    if (han) qs.push(`${han} ${a.split(/\s/)[0]}`, han); else qs.push(x);
+  }
   return [...new Set(qs.filter((q) => q && q.length > 1))];
 }
 
@@ -142,29 +169,37 @@ async function fetchItem(item) {
 const SRC = { netease: '網易雲', lrclib: 'LRCLIB' };
 
 // 搜到的歌名要跟正在播的歌有關，避免亂配到別首
-const norm = (x) => String(x || '').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
-function relevant(r, src) {
-  const hay = norm(src.title + ' ' + (src.artist || ''));
+const norm = (x) => t2s(String(x || '')).toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+// 分數：歌名對、歌手對、長度接近。簡體繁體先統一成一種再比，不然「說好不哭」配不到「说好不哭」
+function score(r, src) {
+  const hay = norm(src.title + ' ' + (src.artist || '')), title = norm(cleanTitle(src.title));
   const t = norm(String(r.title || '').replace(/\s*[\(（\[【].*$/, ''));
-  if (!t || !hay) return false;
-  if (hay.includes(t)) return true;
-  const set = new Set(t);
-  let hit = 0;
-  for (const ch of set) if (hay.includes(ch)) hit++;
-  return hit / set.size >= 0.6;
+  if (!t || !hay) return -9;
+  let ti = 0;
+  if (title === t) ti = 1; else if (hay.includes(t)) ti = t.length >= 2 ? 0.9 : 0.5;
+  else { const set = new Set(t); let hit = 0; for (const ch of set) if (hay.includes(ch)) hit++; ti = hit / set.size >= 0.75 && set.size >= 3 ? 0.6 : 0; }
+  if (!ti) return -9;
+  const ar = String(r.artist || '').split(/[,、\/&]|\sfeat\.?\s/i).map(norm).filter((x) => x.length > 1).some((x) => hay.includes(x)) ? 1 : 0;
+  const gap = src.dur && r.duration ? Math.abs(r.duration - src.dur) : null, du = gap == null ? 0.3 : gap <= 3 ? 1 : gap <= 8 ? 0.6 : gap <= 40 ? 0 : -0.8;
+  if (!ar && ti < 0.9 && du < 0.6) return -9;       // 只有歌名有點像、其他都對不上：寧可不要
+  if (!ar && t.length < 2 && du < 1) return -9;
+  return ti * 2 + ar * 1.5 + du * 1.6 + (r.source === 'netease' ? 0.3 : 0) - (/伴奏|instrumental|karaoke|live|remix|dj|翻唱|cover/i.test(r.title) && !/伴奏|instrumental|karaoke|live|remix|dj|翻唱|cover/i.test(src.title) ? 1 : 0);
 }
 
 // 自動找：src = { title, artist, dur, kind, site }；media = 默默的影音視窗模組
 async function auto(src, media) {
   const dur = src.dur || 0;
+  const seen = new Map();
   for (const q of buildQueries(src)) {
-    const results = (await search(q)).filter((r) => relevant(r, src));
-    if (!results.length) continue;
-    const close = (r) => !dur || !r.duration || Math.abs(r.duration - dur) <= 4;
-    const ordered = [...results.filter(close).sort((a, b) => (a.source === 'netease' ? -1 : 1) - (b.source === 'netease' ? -1 : 1)), ...results.filter((r) => !close(r))];
-    for (const r of ordered.slice(0, 4)) {
-      const ly = await fetchItem(r);
-      if (ly.lines.length > 3) return { ...ly, item: { ...r, lrc: undefined }, label: `${r.title}（${SRC[r.source]}）`, synced: true };
+    for (const r of await search(q)) { const k = r.source + r.id; if (!seen.has(k)) seen.set(k, { r, s: score(r, src), done: false }); }
+    const good = [...seen.values()].filter((x) => x.s > 0 && !x.done).sort((a, b) => b.s - a.s);
+    for (const x of good.slice(0, 4)) {
+      x.done = true;
+      const ly = await fetchItem(x.r);
+      if (ly.lines.length > 3) {
+        const gap = dur && x.r.duration ? Math.round(dur - x.r.duration) : 0;
+        return { ...ly, item: { ...x.r, lrc: undefined }, label: `${toTrad(x.r.title)}（${SRC[x.r.source]}）${Math.abs(gap) > 8 ? `，長度差 ${Math.abs(gap)} 秒，時間可能要調` : ''}`, synced: true };
+      }
     }
   }
   if (src.kind === 'momo' && media && (src.site === 'yt' || src.site === 'bili')) {
@@ -194,4 +229,4 @@ function needsTranslation(lines) {
   return latin > han * 2 && latin > 20;
 }
 
-module.exports = { auto, search, fetchItem, parseLrc, parseYrc, cleanTitle, needsTranslation, SRC };
+module.exports = { toTrad, auto, search, fetchItem, parseLrc, parseYrc, cleanTitle, needsTranslation, SRC };

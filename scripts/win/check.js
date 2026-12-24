@@ -1,0 +1,30 @@
+// 在 Windows 上實際檢查「節奏」：抓得到系統聲音嗎、讀得到瀏覽器在播什麼嗎、控制得了嗎
+// 用法：npx electron scripts/win/check.js（GitHub Actions 的「節奏 Windows 測試」會自動跑）
+const { app, BrowserWindow } = require('electron');
+const fs = require('fs'), path = require('path'), os = require('os');
+const ud = path.join(os.tmpdir(), 'momo-check 默默'); fs.rmSync(ud, { recursive: true, force: true }); app.setPath('userData', ud);
+const D = require('../../dancer/dancer.js');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+let bad = 0; const say = (ok, t, x) => { if (ok === false) bad++; console.log(`${ok === false ? 'FAIL' : ok ? 'PASS' : 'INFO'} ${t} ${x === undefined ? '' : JSON.stringify(x)}`); };
+process.on('uncaughtException', (e) => { console.log('FAIL uncaught', e.stack); app.exit(1); });
+app.on('window-all-closed', () => {});
+app.whenReady().then(async () => {
+  let opened = 0;
+  D.init({ media: { op: async () => ({}), isOpen: () => false }, bridge: async (e) => (e.startsWith('danceImg') ? 'data:image/png;base64,' + png : null), openSettings() { opened++; } });
+  D.start();
+  D.setConfig({ v: 2, ready: true, cfg: { on: true, mode: 'groove', amp: 1, sync: false, move: 'single', bubble: true, bubbleChar: '', karaoke: true, tr: false, asr: false, asrLang: 'auto' }, chars: [{ id: 'c-1', name: '測試', size: 200, flip: false, k: '1:a' }] });
+  let s; for (let i = 0; i < 40; i++) { await sleep(1000); s = D.state(); if (s.p && s.p.title) break; }
+  say(!!(s.p && s.p.title === '夜のテスト 測試歌'), '讀到瀏覽器播的歌（中文、日文不能變亂碼）', s.p);
+  const w = BrowserWindow.getAllWindows()[0]; say(!!w, '角色視窗有開');
+  await sleep(14000);
+  const a = await w.webContents.executeJavaScript('({state:audio.state,rms:audio.beat&&audio.beat.rms,bpm:audio.beat&&60/audio.beat.period,locked:audio.beat&&audio.beat.locked,level:A.level,chars:document.querySelectorAll(".char").length})');
+  say(a.chars === 1, '角色在畫面上', a.chars); say(process.env.HAS_AUDIO === '1' ? a.state === 'ok' && a.rms > 0 : null, '抓系統聲音', a);
+  if (process.env.HAS_AUDIO === '1') say(a.locked && Math.abs(a.bpm - 120) < 3, '節拍（測試音樂是 120 BPM）', a.bpm);
+  if (s.p) {
+    await D.rpc({ op: 'dance:op', o: 'toggle' }); const t0 = Date.now(); let ok = false;
+    while (Date.now() - t0 < 6000) { await sleep(100); if (D.state().p && D.state().p.paused) { ok = true; break; } }
+    say(ok, '從默默按暫停，瀏覽器真的停', `${Date.now() - t0}ms`);
+  }
+  D.stop(); console.log(bad ? 'RESULT FAIL' : 'RESULT PASS'); app.exit(bad ? 1 : 0);
+});

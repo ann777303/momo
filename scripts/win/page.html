@@ -1,0 +1,5 @@
+<!DOCTYPE html><meta charset="utf-8"><title>t</title><audio id="a" loop></audio><script>
+// 120 BPM 的測試音樂，用 MediaSession 報上歌名（跟 YouTube 一樣的方式）
+const SR=44100,n=SR*8,d=new Float32Array(n);for(let b=0;b<16;b++){const s=b*SR/2|0;for(let i=0;i<9000;i++)d[s+i]+=.8*Math.sin(2*Math.PI*55*i/SR)*Math.exp(-i/2500);for(let i=0;i<2500;i++)if(b%2)d[s+i]+=.3*(Math.random()*2-1)*Math.exp(-i/900)}
+const B=new DataView(new ArrayBuffer(44+n*2)),S=(o,t)=>[...t].forEach((c,i)=>B.setUint8(o+i,c.charCodeAt(0)));S(0,'RIFF');B.setUint32(4,36+n*2,true);S(8,'WAVEfmt ');B.setUint32(16,16,true);B.setUint16(20,1,true);B.setUint16(22,1,true);B.setUint32(24,SR,true);B.setUint32(28,SR*2,true);B.setUint16(32,2,true);B.setUint16(34,16,true);S(36,'data');B.setUint32(40,n*2,true);for(let i=0;i<n;i++)B.setInt16(44+i*2,Math.max(-1,Math.min(1,d[i]))*32000,true);
+a.src=URL.createObjectURL(new Blob([B],{type:'audio/wav'}));navigator.mediaSession.metadata=new MediaMetadata({title:'夜のテスト 測試歌',artist:'默默'});a.play().catch(e=>document.title='ERR '+e)</script>

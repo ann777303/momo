@@ -1,7 +1,11 @@
 # 讀取 Windows 的「系統媒體控制」(SMTC)，每 0.8 秒輸出一行 JSON：
 # 瀏覽器（Chrome / Edge / Firefox）裡播放的 YouTube、YT Music、Bilibili 都會出現在這裡。
 $ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# 直接寫 UTF-8 位元組：沒有主控台視窗時改 OutputEncoding 可能會失敗，中文、日文歌名就變亂碼
+$out = [Console]::OpenStandardOutput()
+function Say([string]$s) { $b = [System.Text.Encoding]::UTF8.GetBytes($s + "`n"); $out.Write($b, 0, $b.Length); $out.Flush() }
+$ctl = Join-Path $PSScriptRoot 'smtc-ctl.json'
+Remove-Item -LiteralPath $ctl -Force
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
@@ -20,9 +24,26 @@ $propsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMed
 $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
 
 if ($null -eq $mgr) {
-  [Console]::Out.WriteLine('{"error":"smtc-unavailable"}')
-  [Console]::Out.Flush()
+  Say '{"error":"smtc-unavailable"}'
   exit 1
+}
+
+# 播放／暫停、上一首、下一首：默默會把指令寫在 smtc-ctl.json
+function Control {
+  if (-not (Test-Path -LiteralPath $ctl)) { return $false }
+  $c = $null
+  try { $c = [System.IO.File]::ReadAllText($ctl) | ConvertFrom-Json } catch {}
+  Remove-Item -LiteralPath $ctl -Force
+  if ($null -eq $c) { return $false }
+  $s = $mgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -eq $c.app } | Select-Object -First 1
+  if ($null -eq $s) { $s = $mgr.GetCurrentSession() }
+  if ($null -eq $s) { return $false }
+  switch ($c.act) {
+    'next'  { $null = Await ($s.TrySkipNextAsync()) ([bool]) }
+    'prev'  { $null = Await ($s.TrySkipPreviousAsync()) ([bool]) }
+    default { $null = Await ($s.TryTogglePlayPauseAsync()) ([bool]) }
+  }
+  return $true
 }
 
 while ($true) {
@@ -39,13 +60,13 @@ while ($true) {
         status  = [string]$pb.PlaybackStatus
         pos     = [double]$tl.Position.TotalSeconds
         dur     = [double]$tl.EndTime.TotalSeconds
+        rate    = $(if ($pb.PlaybackRate) { [double]$pb.PlaybackRate } else { 1 })
         updated = [int64]$tl.LastUpdatedTime.ToUnixTimeMilliseconds()
       })
     } catch {}
   }
   $json = ConvertTo-Json -Compress -Depth 3 -InputObject @($list.ToArray())
   if ([string]::IsNullOrEmpty($json)) { $json = '[]' }
-  [Console]::Out.WriteLine('{"sessions":' + $json + ',"now":' + [DateTimeOffset]::Now.ToUnixTimeMilliseconds() + '}')
-  [Console]::Out.Flush()
-  Start-Sleep -Milliseconds 800
+  Say ('{"sessions":' + $json + ',"now":' + [DateTimeOffset]::Now.ToUnixTimeMilliseconds() + '}')
+  for ($i = 0; $i -lt 4; $i++) { if (Control) { Start-Sleep -Milliseconds 250; break }; Start-Sleep -Milliseconds 200 }
 }

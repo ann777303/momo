@@ -2,13 +2,11 @@
 /* Critique: 默默's pixel panel language (navy ink, pink paper, hard offset shadows) carried into a desktop tool. */
 :root {
   --ln: #272464;
-  --pk: #fbd3e6;
-  --pk2: #fff2f8;
-  --hot: #ff5b95;
-  --paper: #fffafd;
+  --lav: #b9b2e0;
+  --lav2: #d9d5f0;
   --sub: #6d6491;
   --white: #ffffff;
-  --hl: #ff5b95;
+  --hl: #e8437f;
   --clear: transparent;
   --font: "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", system-ui, sans-serif;
 }
@@ -26,23 +24,26 @@ html, body {
 .char img { display: block; pointer-events: none; -webkit-user-drag: none; }
 .char .name { margin-top: 2px; font-size: 13px; font-weight: 700; color: var(--white); text-shadow: 0 0 3px var(--ln), 0 0 2px var(--ln); }
 
-/* ---------- 歌詞泡泡 ---------- */
+/* ---------- 歌詞泡泡：跟懸浮小窗同一套（直角深靛藍框、白底、淺紫硬陰影） ---------- */
 .bubble {
-  position: fixed; z-index: 5; max-width: 420px; min-width: 120px;
-  background: var(--paper); color: var(--ln);
-  border: 2.5px solid var(--ln); border-radius: 12px; box-shadow: 3px 3px 0 var(--ln);
-  padding: 8px 14px; transform: translate(-50%, -100%); pointer-events: none;
-  transition: opacity 0.2s ease;
+  position: fixed; z-index: 5; max-width: min(440px, 80vw); min-width: 96px; box-sizing: border-box;
+  background: var(--white); color: var(--ln); text-align: center;
+  border: 3px solid var(--ln); box-shadow: inset 0 0 0 2px var(--white), inset 0 0 0 3px var(--lav2), 5px 5px 0 var(--lav);
+  padding: 9px 16px 10px; transform: translate(-50%, -100%); pointer-events: none;
+  transition: opacity 0.12s linear;
 }
 .bubble::after {
-  content: ""; position: absolute; left: 50%; bottom: -10px; width: 12px; height: 12px; margin-left: -6px;
-  background: var(--paper); border-right: 2.5px solid var(--ln); border-bottom: 2.5px solid var(--ln); transform: rotate(45deg);
+  content: ""; position: absolute; left: calc(50% + var(--tail, 0px)); top: 100%; width: 16px; height: 12px; margin-left: -8px;
+  background: linear-gradient(var(--ln), var(--ln)) 0 0 / 3px 4px, linear-gradient(var(--ln), var(--ln)) 13px 0 / 3px 4px,
+    linear-gradient(var(--ln), var(--ln)) 3px 4px / 3px 4px, linear-gradient(var(--ln), var(--ln)) 10px 4px / 3px 4px,
+    linear-gradient(var(--ln), var(--ln)) 6px 8px / 4px 4px, linear-gradient(var(--white), var(--white)) 3px 0 / 10px 4px, linear-gradient(var(--white), var(--white)) 6px 4px / 4px 4px;
+  background-repeat: no-repeat; translate: 0 -3px;
 }
 .bubble.fade { opacity: 0; }
-.b1 { font-size: 17px; font-weight: 700; line-height: 1.45; overflow-wrap: break-word; }
-.b2 { font-size: 14px; color: var(--sub); line-height: 1.4; margin-top: 2px; overflow-wrap: break-word; }
+.b1 { font-size: 18px; font-weight: 700; line-height: 1.45; overflow-wrap: break-word; text-wrap: balance; }
+.b2 { font-size: 14px; color: var(--sub); line-height: 1.4; margin-top: 2px; overflow-wrap: break-word; text-wrap: balance; }
 .b2:empty { display: none; }
 .b1 .w { --p: 0%; background-image: linear-gradient(90deg, var(--hl) var(--p), var(--ln) var(--p)); -webkit-background-clip: text; background-clip: text; color: var(--clear); }
-.bubble.live .b1::before { content: "聽寫"; font-size: 11px; font-weight: 700; color: var(--white); background: var(--ln); border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: 2px; }
+.bubble.live .b1::before { content: "聽寫"; font-size: 12px; font-weight: 700; color: var(--ln); background: var(--lav2); padding: 0 5px; margin-right: 8px; vertical-align: 2px; }
 
 @media (prefers-reduced-motion: reduce) { .bubble { transition: none; } }
