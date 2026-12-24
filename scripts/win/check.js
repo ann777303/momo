@@ -20,8 +20,9 @@ app.whenReady().then(async () => {
   say(!!(s.p && s.p.title === '夜のテスト 測試歌'), '讀到瀏覽器播的歌（中文、日文不能變亂碼）', s.p);
   const w = BrowserWindow.getAllWindows()[0]; say(!!w, '角色視窗有開');
   await sleep(14000);
+  let peak = 0; for (let i = 0; i < 20; i++) { peak = Math.max(peak, await w.webContents.executeJavaScript('(audio.beat&&audio.beat.rms)||0')); await sleep(60); }   // 量一秒多：只量一瞬間會剛好量到兩拍中間的空白
   const a = await w.webContents.executeJavaScript('({state:audio.state,rms:audio.beat&&audio.beat.rms,bpm:audio.beat&&60/audio.beat.period,locked:audio.beat&&audio.beat.locked,level:A.level,chars:document.querySelectorAll(".char").length})');
-  say(a.chars === 1, '角色在畫面上', a.chars); say(process.env.HAS_AUDIO === '1' ? a.state === 'ok' && a.rms > 0 : null, '抓系統聲音', a);
+  say(a.chars === 1, '角色在畫面上', a.chars); say(process.env.HAS_AUDIO === '1' ? a.state === 'ok' && peak > 0 : null, '抓系統聲音', { ...a, peak });
   if (process.env.HAS_AUDIO === '1') say(a.locked && Math.abs(a.bpm - 120) < 3, '節拍（測試音樂是 120 BPM）', a.bpm);
   if (s.p) {   // 拖進度條：播放中拖、往回拖、暫停時拖；要看瀏覽器真的跳過去，不是只有默默自己以為
     const real = async () => (await fetch('http://127.0.0.1:8799/t')).json();
