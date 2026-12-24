@@ -18,7 +18,7 @@ const charDir = () => path.join(dir(), 'chars');
 const F = { web: () => path.join(dir(), 'web.json'), pos: () => path.join(dir(), 'positions.json'), choices: () => path.join(dir(), 'lyrics.json'), tr: () => path.join(dir(), 'translations.json') };
 
 let win = null, ready = false, hooks = {}, smtcProc = null, smtcErr = '', stopped = false;
-let momo = null, momoAt = 0, smtc = [], smtcAt = 0, cur = null, curKey = '', lyToken = 0, lyInfo = { off: 0 };
+let momo = null, momoAt = 0, smtc = [], smtcAt = 0, held = null, cur = null, curKey = '', lyToken = 0, lyInfo = { off: 0 };
 let web = null, webSig = '', report = { audio: true, ly: '', off: 0 }, trCache = null, imgBusy = false, imgAt = 0;
 const SIMP = /[们这说时对过还没让发现开关来会与为问门见长东车马鸟鱼龙爱国学习听语记读写话钱电视乐梦恋战场灵魂泪忆给经边种从样难伤欢轻颗满飞云]/;
 
@@ -142,6 +142,7 @@ function startSmtc() {
         smtcErr = '';
         smtc = (d.sessions || []).filter((s) => s.title && !/momo|默默|pet-room|petroom|electron/i.test(s.app)).map((s) => ({ ...s, updated: s.updated > 0 ? s.updated + off : 0 }));
         smtcAt = Date.now();
+        checkSeek();
         pushMedia();
       } catch {}
     }
@@ -149,18 +150,50 @@ function startSmtc() {
   smtcProc.on('error', () => { smtcErr = 'powershell'; });
   smtcProc.on('exit', () => { smtcProc = null; if (!stopped) setTimeout(startSmtc, 5000); });
 }
-function smtcCtl(appId, act) {   // 寫一張小紙條給正在跑的 smtc.ps1，約 0.2 秒內執行，不用每次重開 PowerShell
+function smtcCtl(appId, act, t) {   // 寫一張小紙條給正在跑的 smtc.ps1，約 0.2 秒內執行，不用每次重開 PowerShell
   if (process.platform !== 'win32') return;
   const f = path.join(dir(), 'smtc-ctl.json');
-  try { fs.writeFileSync(f + '.tmp', JSON.stringify({ app: appId || '', act })); fs.renameSync(f + '.tmp', f); } catch {}
+  try { fs.writeFileSync(f + '.tmp', JSON.stringify({ app: appId || '', act, t })); fs.renameSync(f + '.tmp', f); } catch {}
 }
 const appName = (id) => /chrome/i.test(id) ? 'Chrome' : /msedge/i.test(id) ? 'Edge' : /firefox|308046B0AF4A39CB/i.test(id) ? 'Firefox' : /opera/i.test(id) ? 'Opera' : /brave/i.test(id) ? 'Brave' : /spotify/i.test(id) ? 'Spotify' : (String(id || '').replace(/\.exe$/i, '').split(/[\\!]/).pop() || '播放器');
+
+// ---------- 拖進度條 ----------
+// 播放器收到指令後要一下子才會報新的時間。這段空檔先用拖到的位置（held），進度和歌詞才不會彈回去；
+// 報回來的時間比較靠近拖到的位置就算成功，4 秒內都沒動就是那個播放器不給調。
+const nowPos = (x, pos, at) => pos + ((x.status ? x.status === 'Playing' : !x.paused) ? Math.max(0, (Date.now() - at) / 1000) * (x.rate > 0 ? x.rate : 1) : 0);
+const isHeld = (s) => held && s.app === held.app && s.title === held.title;
+const withSeek = (s) => (isHeld(s) ? { ...s, pos: held.t, updated: held.at } : s);
+function endSeek(h, r) { if (held === h) held = null; clearTimeout(h.timer); h.done(r); }
+function checkSeek() {
+  const s = held && smtc.find(isHeld); if (!s) return;
+  const got = nowPos(s, s.pos || 0, s.updated || Date.now());
+  if (Math.abs(got - nowPos(s, held.t, held.at)) <= Math.abs(got - nowPos(s, held.from, held.at))) endSeek(held, { ok: true });
+}
+async function seek(p, t, title) {
+  if (title && title !== p.title) return { err: '已經換成別首歌了' };
+  if (!(p.dur > 0) || !Number.isFinite(t)) return { err: '這首歌沒有回報長度，不能拖進度' };
+  t = Math.max(0.1, Math.min(p.dur - 0.5, t));   // 不用剛好 0：dancer/app.js 把 0 當成「播放器沒回報進度」
+  if (p.kind === 'momo') {
+    const r = await hooks.media.op({ op: 'seek', t });
+    if (momo && momo.title === p.title) { momo = { ...momo, cur: t }; momoAt = Date.now(); pushMedia(); }
+    return r;
+  }
+  if (held) endSeek(held, { ok: true });          // 又拖了一次，前一次不用等了
+  return new Promise((done) => {
+    const h = held = { app: p.app, title: p.title, t, from: nowPos(p, p.cur, p.at), at: Date.now(), done };
+    h.timer = setTimeout(() => {                  // 拖到底時會直接跳下一首，那也算成功
+      const gone = !smtc.some((s) => s.app === h.app && s.title === h.title);
+      endSeek(h, gone ? { ok: true } : { err: '這個播放器不讓外面調進度，要到原本的網頁拖' }); pushMedia();
+    }, 4000);
+    smtcCtl(p.app, 'seek', t); pushMedia();
+  });
+}
 
 // ---------- 選出現在在播的那一首 ----------
 function pick() {
   const now = Date.now();
   const m = momo && momo.title && now - momoAt < 5000 ? momo : null;
-  const ss = now - smtcAt < 6000 ? smtc : [];
+  const ss = now - smtcAt < 6000 ? smtc.map(withSeek) : [];
   const sp = ss.find((s) => s.status === 'Playing');
   if (m && !m.paused) return fromMomo(m);
   if (sp) return fromSmtc(sp);
@@ -287,6 +320,7 @@ async function rpc(it) {
       const o = String(it.o || '');
       if (o === 'tv' || o === 'browse') return hooks.media.op(hooks.media.isOpen() ? { op: 'mode', mode: o } : { op: 'open', site: 'ytm', mode: o });
       const p = cur; if (!p) return { err: '現在沒有在播的歌' };
+      if (o === 'seek') return seek(p, +it.t, String(it.title || ''));
       if (p.kind === 'momo') return hooks.media.op({ op: o });
       if (o === 'like') return { err: '瀏覽器裡的歌要在網頁上按讚' };
       smtcCtl(p.app, o); return { ok: true };

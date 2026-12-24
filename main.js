@@ -8,7 +8,7 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 16;
+const SHELL_VERSION = 17;
 const media = require('./media');
 const off = require('./offline');
 const dancer = require('./dancer/dancer');   // 節奏：取代原本的像素音響
@@ -230,11 +230,14 @@ media.init({
 ipcMain.on('pet:media-ui', (_, e) => media.uiEvent(e));
 ipcMain.on('pet:media', async (_, o) => { const r = await media.op(o || {}).catch(e => ({ err: String(e.message || e) })); if (r && r.err && petWin) petWin.webContents.send('pet:say', r.err); });
 let mBusy = false;
+async function pollCmds() {
+  const q = await bridge(`mediaq(${SHELL_VERSION})`);
+  if (Array.isArray(q)) for (const it of q.slice(0, 5)) (dancer.isRpc(it) ? dancer.rpc(it) : media.op(it)).catch(e => ({ err: String(e.message || e) })).then(r => bridge(`mediares(${JSON.stringify(it.id)},${JSON.stringify(r || {})})`));
+}
 async function pollMedia() {
   if (mBusy) return; mBusy = true;
   try {
-    const q = await bridge(`mediaq(${SHELL_VERSION})`);
-    if (Array.isArray(q)) for (const it of q.slice(0, 5)) (dancer.isRpc(it) ? dancer.rpc(it) : media.op(it)).catch(e => ({ err: String(e.message || e) })).then(r => bridge(`mediares(${JSON.stringify(it.id)},${JSON.stringify(r || {})})`));
+    await pollCmds();
     if (media.isOpen()) {
       const s = await media.state();
       dancer.feed(s);
@@ -368,6 +371,7 @@ app.whenReady().then(() => {
   if (!process.argv.includes('--hidden')) appWin.once('ready-to-show', showApp);
   setInterval(syncPet, 1500);
   setInterval(pollMedia, 900);
+  setInterval(() => { if (appWin && !appWin.isDestroyed() && appWin.isFocused()) pollCmds(); }, 250);   // 正在用默默時勤快一點，拖進度、按按鈕才不會慢半拍
   setInterval(readSys, 5000); setTimeout(readSys, 3000);
   setupUpdater();
   dancer.init({ media, bridge, openSettings: openDance });
