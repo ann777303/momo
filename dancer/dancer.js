@@ -1,9 +1,9 @@
-// OC 跳舞：默默裡的一個功能（取代原本的像素音響）
-// 設定和角色圖存在默默的資料裡（默默的「OC 跳舞」分頁），外殼只負責：
+// 節奏：默默裡的一個功能（取代原本的像素音響）
+// 設定和角色圖存在默默的資料裡（默默的「節奏」分頁），外殼只負責：
 //   1. 開一個透明視窗，讓選好的角色站在桌面上跟著音樂跳、冒出逐字歌詞泡泡
 //   2. 找歌詞、翻譯（交給默默的 Claude）、抓聲音、讀瀏覽器在播什麼
 // 網頁透過影音的指令佇列（op 以 dance: 開頭）叫外殼做事，外殼用 dstate() 回報狀態。
-const { app, BrowserWindow, ipcMain, screen, session, desktopCapturer, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, desktopCapturer, protocol, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -17,9 +17,9 @@ const dir = () => path.join(app.getPath('userData'), 'dancer');
 const charDir = () => path.join(dir(), 'chars');
 const F = { web: () => path.join(dir(), 'web.json'), pos: () => path.join(dir(), 'positions.json'), choices: () => path.join(dir(), 'lyrics.json'), tr: () => path.join(dir(), 'translations.json') };
 
-let win = null, ready = false, hooks = {}, smtcProc = null, stopped = false;
+let win = null, ready = false, hooks = {}, smtcProc = null, smtcErr = '', stopped = false;
 let momo = null, momoAt = 0, smtc = [], smtcAt = 0, cur = null, curKey = '', lyToken = 0, lyInfo = { off: 0 };
-let web = null, webSig = '', report = { audio: true, ly: '', off: 0 }, trCache = null, imgBusy = false;
+let web = null, webSig = '', report = { audio: true, ly: '', off: 0 }, trCache = null, imgBusy = false, imgAt = 0;
 const SIMP = /[们这说时对过还没让发现开关来会与为问门见长东车马鸟鱼龙爱国学习听语记读写话钱电视乐梦恋战场灵魂泪忆给经边种从样难伤欢轻颗满飞云]/;
 
 function readJSON(f, d) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } }
@@ -56,7 +56,7 @@ function create() {
   ready = false;
   win = new BrowserWindow({
     ...screen.getPrimaryDisplay().workArea, transparent: true, frame: false, resizable: false, movable: false, skipTaskbar: true, hasShadow: false,
-    alwaysOnTop: true, show: false, focusable: true, backgroundColor: '#00000000', title: '默默 OC 跳舞',
+    alwaysOnTop: true, show: false, focusable: false, backgroundColor: '#00000000', title: '默默 節奏',
     webPreferences: { partition: 'persist:dancer', preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' }
   });
   win.setAlwaysOnTop(true, 'screen-saver');
@@ -64,8 +64,9 @@ function create() {
   win.loadURL('momo://app/dancer/index.html');
   win.once('ready-to-show', () => win && win.showInactive());
   win.on('closed', () => { win = null; ready = false; });
+  win.webContents.on('render-process-gone', () => { destroy(); });   // 當掉就收掉，下一次讀設定時會重開
 }
-function destroy() { if (win && !win.isDestroyed()) win.destroy(); win = null; ready = false; }
+function destroy() { const w = win; win = null; ready = false; if (w && !w.isDestroyed()) w.destroy(); report = { audio: true, ly: '', off: 0 }; }
 
 // ---------- 設定：來自默默網頁 ----------
 const on = () => !web || web.cfg.on !== false;
@@ -77,11 +78,11 @@ function findFile(c) {
 }
 async function cacheImages() {
   if (imgBusy || !web || !hooks.bridge) return;
-  imgBusy = true;
+  imgBusy = true; imgAt = Date.now();
   try {
     fs.mkdirSync(charDir(), { recursive: true });
     let changed = false;
-    for (const c of web.chars) {
+    for (const c of [...web.chars]) {
       if (findFile(c)) continue;
       const data = await hooks.bridge(`danceImg?.(${JSON.stringify(c.id)})`).catch(() => null);
       const m = typeof data === 'string' && data.match(/^data:image\/([\w+]+)[^,]*;base64,(.*)$/);
@@ -106,12 +107,14 @@ function pushConfig() {
 function setConfig(d) {
   if (!d || !d.cfg || !Array.isArray(d.chars)) return;
   const sig = JSON.stringify(d);
-  if (sig === webSig) { if (on() && d.chars.length && !win) create(); return; }
-  webSig = sig; web = d; writeJSON(F.web(), d);
-  if (!on()) { destroy(); return; }
-  create();
-  pushConfig();
-  cacheImages();
+  // 網頁剛打開、雲端資料還沒到的那幾秒，角色清單是空的；不能拿空的蓋掉上次存的
+  if (d.ready === false && !d.chars.length && web && web.chars.length) return;
+  const same = sig === webSig;
+  if (!same) { webSig = sig; web = d; writeJSON(F.web(), d); }
+  if (!on() || !d.chars.length) { destroy(); return; }   // 沒有角色就不要開整個螢幕大小的透明視窗
+  if (!win) create(); else if (!same) pushConfig();
+  // 圖還沒抓齊（網頁還在載圖、雲端慢）就每 5 秒再試，抓到為止
+  if (!same || (d.chars.some((c) => !findFile(c)) && Date.now() - imgAt > 5000)) cacheImages();
 }
 
 // ---------- Windows 媒體資訊（外部瀏覽器） ----------
@@ -134,21 +137,22 @@ function startSmtc() {
       if (!line.startsWith('{')) continue;
       try {
         const d = JSON.parse(line);
-        if (d.error) { smtc = []; continue; }
+        if (d.error) { smtc = []; smtcErr = d.error; continue; }
         const off = Date.now() - (d.now || Date.now());
+        smtcErr = '';
         smtc = (d.sessions || []).filter((s) => s.title && !/momo|默默|pet-room|petroom|electron/i.test(s.app)).map((s) => ({ ...s, updated: s.updated > 0 ? s.updated + off : 0 }));
         smtcAt = Date.now();
         pushMedia();
       } catch {}
     }
   });
+  smtcProc.on('error', () => { smtcErr = 'powershell'; });
   smtcProc.on('exit', () => { smtcProc = null; if (!stopped) setTimeout(startSmtc, 5000); });
 }
-function smtcCtl(appId, act) {
+function smtcCtl(appId, act) {   // 寫一張小紙條給正在跑的 smtc.ps1，約 0.2 秒內執行，不用每次重開 PowerShell
   if (process.platform !== 'win32') return;
-  const f = path.join(dir(), 'smtc-ctl.ps1');
-  try { fs.writeFileSync(f, '\ufeff' + fs.readFileSync(path.join(__dirname, 'smtc-ctl.ps1'), 'utf8'), 'utf8'); } catch { return; }
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', f, '-App', appId || '', '-Act', act], { windowsHide: true }, () => {});
+  const f = path.join(dir(), 'smtc-ctl.json');
+  try { fs.writeFileSync(f + '.tmp', JSON.stringify({ app: appId || '', act })); fs.renameSync(f + '.tmp', f); } catch {}
 }
 const appName = (id) => /chrome/i.test(id) ? 'Chrome' : /msedge/i.test(id) ? 'Edge' : /firefox|308046B0AF4A39CB/i.test(id) ? 'Firefox' : /opera/i.test(id) ? 'Opera' : /brave/i.test(id) ? 'Brave' : /spotify/i.test(id) ? 'Spotify' : (String(id || '').replace(/\.exe$/i, '').split(/[\\!]/).pop() || '播放器');
 
@@ -168,7 +172,7 @@ function fromMomo(m) {
   return { kind: 'momo', key: 'momo|' + m.title + '|' + (m.artist || ''), title: m.title, artist: m.artist || '', cur: m.cur || 0, at: momoAt, dur: m.dur || 0, paused: !!m.paused, site: m.site, liked: m.liked, from: '默默影音' };
 }
 function fromSmtc(s) {
-  return { kind: 'smtc', key: s.app + '|' + s.title + '|' + (s.artist || ''), app: s.app, title: s.title, artist: s.artist || '', cur: s.pos || 0, at: s.updated || Date.now(), dur: s.dur || 0, paused: s.status !== 'Playing', from: appName(s.app) };
+  return { kind: 'smtc', key: s.app + '|' + s.title + '|' + (s.artist || ''), app: s.app, title: s.title, artist: s.artist || '', cur: s.pos || 0, at: s.updated || Date.now(), dur: s.dur || 0, rate: s.rate > 0 ? s.rate : 1, paused: s.status !== 'Playing', from: appName(s.app) };
 }
 function pushMedia(force) {
   const p = pick();
@@ -199,7 +203,7 @@ async function translate(texts) {
 async function addTranslation(key, res) {
   if ((web && web.cfg.tr === false) || !res.lines.length) return;
   const cache = trLoad();
-  if (res.lines.some((l) => l.tr)) {           // 網易雲附的翻譯是簡體：轉成繁體
+  if (res.lines.some((l) => l.tr)) {           // 歌詞自己附的中文翻譯：已經在 lyrics.js 轉成繁體，這裡只是保險
     if (!SIMP.test(res.lines.map((l) => l.tr || '').join(''))) return;
     const ck = key + '|t|' + res.label;
     let tr = cache[ck];
@@ -219,7 +223,7 @@ async function addTranslation(key, res) {
   if (!tr) {
     send('dancer:status', '翻譯歌詞中…');
     tr = await translate(res.lines.map((l) => l.text));
-    if (!tr) { send('dancer:status', '翻譯要等默默連上網路、登入後才能用'); return; }
+    if (!tr) { send('dancer:status', '翻譯失敗了，30 秒後再試一次'); setTimeout(() => { if (key === curKey) addTranslation(key, res); }, 30000); return; }
     cache[ck] = tr; trSave();
   }
   if (key === curKey) send('dancer:tr', { key, tr });
@@ -236,6 +240,10 @@ async function loadLyrics(p) {
   send('dancer:lyrics', { key, lines: [], loading: true, label: '' });
   const saved = choices()[key];
   let res = null;
+  // 剛換歌時播放器常常還沒報出長度；等一下再找，才挑得到同一個版本的歌詞
+  if (!saved) for (let i = 0; i < 5 && token === lyToken && cur && cur.key === key && !cur.dur; i++) await new Promise((r) => setTimeout(r, 500));
+  if (token !== lyToken) return;
+  if (cur && cur.key === key) p = cur;
   try {
     if (saved && saved.lrcText) { const lines = LY.parseLrc(saved.lrcText); res = { lines, word: lines.some((l) => l.words), label: '你的 .lrc 檔', synced: true }; }
     else if (saved && saved.item) { const r = await LY.fetchItem(saved.item); res = { ...r, label: `${saved.item.title}（你選的）`, synced: true }; }
@@ -283,8 +291,8 @@ async function rpc(it) {
       if (o === 'like') return { err: '瀏覽器裡的歌要在網頁上按讚' };
       smtcCtl(p.app, o); return { ok: true };
     }
-    case 'lineup': send('dancer:line-up'); return { ok: true };
-    case 'audio': send('dancer:audio-retry'); return { ok: true };
+    case 'lineup': if (!win) return { err: '桌面上還沒有角色' }; send('dancer:line-up'); return { ok: true };
+    case 'audio': if (!win) return { err: '桌面上還沒有角色' }; send('dancer:audio-retry'); return { ok: true };
   }
   return { err: '不認得的指令' };
 }
@@ -293,7 +301,8 @@ function state() {
   const p = cur;
   return {
     p: p ? { title: p.title, artist: p.artist, from: p.from, kind: p.kind, liked: p.liked, paused: p.paused, dur: Math.round(p.dur || 0), cur: Math.round(Math.min(p.dur || 1e9, p.cur + (p.paused ? 0 : Math.max(0, (Date.now() - p.at) / 1000)))) } : null,
-    ly: report.ly, off: lyInfo.off || 0, audio: report.audio, on: on()
+    ly: win ? report.ly : '', off: lyInfo.off || 0, audio: !win || report.audio, silent: !!(win && report.silent), bpm: win ? report.bpm || 0 : 0, on: on(), win: !!win,
+    wait: web ? web.chars.filter((c) => !findFile(c)).length : 0, smtc: smtcErr
   };
 }
 
@@ -301,10 +310,11 @@ function state() {
 function wire() {
   const onIpc = (ch, f) => ipcMain.on(ch, (e, d) => { if (win && e.sender === win.webContents) f(d); });
   onIpc('dancer:ready', () => { ready = true; pushConfig(); pushMedia(true); });
-  onIpc('dancer:ignore', (v) => { if (!win) return; win.setIgnoreMouseEvents(!!v, { forward: true }); if (!v) win.focus(); });
+  onIpc('dancer:ignore', (v) => { if (!win) return; win.setIgnoreMouseEvents(!!v, { forward: true }); });   // 不搶焦點：滑鼠經過角色時，正在打字的視窗不能被打斷
   onIpc('dancer:pos', (list) => { if (!Array.isArray(list)) return; const pos = readJSON(F.pos(), {}); for (const x of list) if (x && x.id) pos[x.id] = { x: +x.x || 0, y: +x.y || 0 }; writeJSON(F.pos(), pos); });
   onIpc('dancer:settings', () => hooks.openSettings && hooks.openSettings());
-  onIpc('dancer:report', (r) => { if (r) report = { audio: !!r.audio, ly: String(r.ly || '').slice(0, 120), off: +r.off || 0 }; });
+  onIpc('dancer:report', (r) => { if (r) report = { audio: !!r.audio, silent: !!r.silent, bpm: +r.bpm || 0, ly: String(r.ly || '').slice(0, 120), off: +r.off || 0 }; });
+  ipcMain.handle('dancer:trad', (e, a) => (win && e.sender === win.webContents && Array.isArray(a) ? a.slice(0, 200).map((x) => LY.toTrad(String(x).slice(0, 200))) : null));
   ipcMain.handle('dancer:translate', (e, texts) => (win && e.sender === win.webContents ? translate(Array.isArray(texts) ? texts.slice(0, 5) : []) : null));
 }
 
@@ -318,6 +328,7 @@ function start() {
   startSmtc();
   setInterval(() => pushMedia(), 2000);
   screen.on('display-metrics-changed', () => { if (win && !win.isDestroyed()) win.setBounds(screen.getPrimaryDisplay().workArea); });
+  try { powerMonitor.on('resume', () => setTimeout(() => send('dancer:audio-retry'), 3000)); } catch {}
 }
 function stop() { stopped = true; try { smtcProc && smtcProc.kill(); } catch {} smtcProc = null; destroy(); }
 // main.js 每 0.9 秒把默默影音視窗的狀態丟進來

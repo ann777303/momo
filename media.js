@@ -31,7 +31,7 @@ body.tv .tv-shell{display:block}
 </style></head><body>
 <div class="bar"><button data-o="back" title="上一頁">◀</button><button data-o="fwd" title="下一頁">▶</button><button data-o="reload" title="重新整理">⟳</button>
 <button data-s="ytm">YT Music</button><button data-s="yt">YouTube</button><button data-s="bili">Bilibili</button><span class="g"></span>
-<button data-o="music" title="收起來，聲音繼續播，OC 跟著跳舞">OC 跳舞</button><button data-o="tv" title="變成小電視">小電視</button><button data-o="min">＿</button><button data-o="close">✕</button></div>
+<button data-o="music" title="收起來，聲音繼續播，OC 跟著跳舞">節奏</button><button data-o="tv" title="變成小電視">小電視</button><button data-o="min">＿</button><button data-o="close">✕</button></div>
 <div class="tv-shell"><div class="ant"><i></i><i></i></div><div class="case"></div><div class="scr"></div>
 <div class="tvb"><span class="k"></span><span class="k"></span><span class="g"></span><button data-o="sum">總整</button><button data-o="browse">放大</button><button data-o="close">✕</button></div><div class="legs"><i></i><i></i></div></div>
 <script>document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;window.pet.send('pet:media-ui',{o:b.dataset.o,s:b.dataset.s})});

@@ -1,0 +1,36 @@
+name: 節奏 Windows 測試
+
+on:
+  push:
+    branches: ['fix/rhythm*']
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: node scripts/test-beat.js
+      - name: 裝虛擬喇叭（GitHub 的機器沒有音效卡）
+        id: snd
+        continue-on-error: true
+        uses: LABSN/sound-ci-helpers@v1
+      - name: 開瀏覽器播測試音樂，檢查節奏
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+          $has = @(Get-CimInstance Win32_SoundDevice).Count -gt 0
+          $env:HAS_AUDIO = $(if ($has) { '1' } else { '0' })
+          $chrome = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+          $page = 'file:///' + (Resolve-Path scripts/win/page.html).Path.Replace('\','/')
+          Start-Process $chrome -ArgumentList '--no-first-run','--no-default-browser-check','--autoplay-policy=no-user-gesture-required',"--user-data-dir=$env:RUNNER_TEMP\ch",$page
+          Start-Sleep 6
+          if (-not (Test-Path node_modules/electron/dist/electron.exe)) { node node_modules/electron/install.js }
+          $p = Start-Process node_modules/electron/dist/electron.exe -ArgumentList 'scripts/win/check.js' -NoNewWindow -Wait -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Get-Content out.txt -Encoding utf8; Get-Content err.txt -Encoding utf8 | Select-Object -Last 15
+          exit $p.ExitCode

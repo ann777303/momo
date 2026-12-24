@@ -5,7 +5,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const fmt = (s) => { if (!isFinite(s) || s < 0) s = 0; return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
 
-// 設定和角色都來自默默的「OC 跳舞」分頁；這個視窗只負責讓角色在桌面上跳、冒歌詞泡泡
+// 設定和角色都來自默默的「節奏」分頁；這個視窗只負責讓角色在桌面上跳、冒歌詞泡泡
 let cfg = { chars: [], mode: 'groove', amp: 1, sync: false, move: 'single', showBubble: true, bubbleChar: null, karaoke: true, translate: true, asr: true, asrLang: 'auto' };
 const views = new Map();
 function savePos(list) { D.send('dancer:pos', list.map((c) => ({ id: c.id, x: Math.round(c.x), y: Math.round(c.y) }))); }
@@ -15,8 +15,26 @@ let ignoring = true, dragging = false;
 function setIgnore(v) { if (v === ignoring) return; ignoring = v; D.send('dancer:ignore', v); }
 document.addEventListener('mousemove', (e) => {
   if (dragging) return;
-  setIgnore(!(e.target instanceof Element && e.target.closest('.char')));
+  setIgnore(!onChar(e));
 });
+// 只有真的畫到的地方才算點到角色；去背的透明區域讓滑鼠穿過去，不擋後面的視窗
+function onChar(e) {
+  const el = e.target instanceof Element && e.target.closest('.char'); if (!el) return false;
+  const v = [...views.values()].find((x) => x.el === el); if (!v || !v.alpha) return true;
+  const r = v.img.getBoundingClientRect(); let x = (e.clientX - r.left) / r.width; const y = (e.clientY - r.top) / r.height;
+  if (x < 0 || y < 0 || x >= 1 || y >= 1) return false;
+  if (v.flip) x = 1 - x;
+  const m = v.alpha, cx = Math.floor(x * m.w), cy = Math.floor(y * m.h);
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const X = cx + i, Y = cy + j; if (X >= 0 && Y >= 0 && X < m.w && Y < m.h && m.a[(Y * m.w + X) * 4 + 3] > 24) return true; }
+  return false;
+}
+function readAlpha(v) {
+  try {
+    const n = 64 / Math.max(v.img.naturalWidth, v.img.naturalHeight), w = Math.max(1, Math.round(v.img.naturalWidth * n)), h = Math.max(1, Math.round(v.img.naturalHeight * n));
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(v.img, 0, 0, w, h); v.alpha = { w, h, a: g.getImageData(0, 0, w, h).data };
+  } catch { v.alpha = null; }
+}
 document.addEventListener('mouseleave', () => { if (!dragging) setIgnore(true); });
 
 // ================= 角色 =================
@@ -25,37 +43,44 @@ function styleChar(c) {
   const v = views.get(c.id); if (!v) return;
   v.img.style.width = `${c.size}px`;
   v.img.style.transform = c.flip ? 'scaleX(-1)' : '';
-  v.name.textContent = c.name;
+  v.flip = !!c.flip;
+  if (v.src !== c.url) { v.src = c.url; v.img.src = c.url; }
+  v.img.alt = c.name; v.name.textContent = c.name;
 }
+// 只改有變的角色：調設定時不會整個重畫閃一下，拖到一半也不會斷掉
 function renderStage() {
-  const stage = $('#stage');
-  stage.textContent = '';
-  views.clear();
+  const stage = $('#stage'), keep = new Set(cfg.chars.map((c) => c.id));
+  for (const [id, v] of views) if (!keep.has(id)) { v.el.remove(); views.delete(id); }
   cfg.chars.forEach((c) => {
-    const el = document.createElement('div'); el.className = 'char';
-    const body = document.createElement('div'); body.className = 'body';
-    const img = document.createElement('img'); img.src = c.url; img.alt = c.name; img.draggable = false;
-    const name = document.createElement('div'); name.className = 'name';
-    body.appendChild(img); el.append(body, name); stage.appendChild(el);
-    views.set(c.id, { el, body, img, name });
-    styleChar(c); placeChar(c); bindDrag(el, c);
+    if (!views.has(c.id)) {
+      const el = document.createElement('div'); el.className = 'char';
+      const body = document.createElement('div'); body.className = 'body';
+      const img = document.createElement('img'); img.draggable = false;
+      const name = document.createElement('div'); name.className = 'name';
+      body.appendChild(img); el.append(body, name); stage.appendChild(el);
+      const v = { el, body, img, name, src: '', alpha: null };
+      img.addEventListener('load', () => readAlpha(v));
+      views.set(c.id, v); bindDrag(el, c.id);
+    }
+    styleChar(c); placeChar(c);
   });
+  if (!cfg.chars.length) { dragging = false; setIgnore(true); }
 }
-function bindDrag(el, c) {
+function bindDrag(el, id) {
   let st = null;
   el.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+    const c = cfg.chars.find((x) => x.id === id); if (e.button !== 0 || !c || !onChar(e)) return;
     e.preventDefault(); el.setPointerCapture(e.pointerId); dragging = true;
     const group = cfg.move === 'together' ? cfg.chars : [c];
-    st = { sx: e.clientX, sy: e.clientY, items: group.map((g) => ({ g, x: g.x, y: g.y })) };
+    st = { sx: e.clientX, sy: e.clientY, items: group.map((g) => ({ id: g.id, x: g.x, y: g.y })) };
     el.classList.add('dragging');
   });
   el.addEventListener('pointermove', (e) => {
     if (!st) return;
     const dx = e.clientX - st.sx, dy = e.clientY - st.sy;
-    st.items.forEach(({ g, x, y }) => { g.x = clamp(x + dx, 20, innerWidth - 20); g.y = clamp(y + dy, 60, innerHeight); placeChar(g); });
+    st.items.forEach(({ id: gid, x, y }) => { const g = cfg.chars.find((k) => k.id === gid); if (!g) return; g.x = clamp(x + dx, 20, innerWidth - 20); g.y = clamp(y + dy, 60, innerHeight); placeChar(g); });
   });
-  const end = () => { if (!st) return; const moved = st.items.map((x) => x.g); st = null; dragging = false; el.classList.remove('dragging'); savePos(moved); };
+  const end = () => { if (!st) return; const moved = st.items.map((x) => cfg.chars.find((k) => k.id === x.id)).filter(Boolean); st = null; dragging = false; el.classList.remove('dragging'); savePos(moved); };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); D.send('dancer:settings'); });
@@ -65,62 +90,61 @@ function lineUp() {
   [...cfg.chars].reverse().forEach((c) => { const w = c.size * 0.9; c.x = clamp(x - w / 2, 20, innerWidth - 20); c.y = innerHeight - 10; x -= w + 10; placeChar(c); });
   savePos(cfg.chars);
 }
-function renderAllChars() { renderStage(); }
+// 換解析度、縮放比例或工作列位置時，把跑到畫面外的角色拉回來
+addEventListener('resize', () => cfg.chars.forEach((c) => { c.x = clamp(c.x, 20, innerWidth - 20); c.y = clamp(c.y, 60, innerHeight); placeChar(c); }));
 
 // ================= 系統聲音 → 節拍 =================
-let audio = { ok: false };
-async function initAudio() {
+// state：ok 有抓到聲音／silent 抓得到但一直沒聲音／fail 抓不到。後兩種照預設節奏跳，並自動重試
+const audio = { state: 'wait', beat: null, at: 0, busy: false, retry: 0, tries: 0, loud: 0 };
+async function initAudio(manual) {
+  if (audio.busy) return; audio.busy = true; clearTimeout(audio.retry);
+  if (manual === true) audio.tries = 0;
   try {
-    if (audio.stream) audio.stream.getTracks().forEach((t) => t.stop());
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-    stream.getVideoTracks().forEach((t) => t.stop());
+    const old = audio.stream; audio.stream = null;
+    if (old) old.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    if (audio.nodes) { audio.nodes.forEach((n) => n.disconnect()); audio.nodes = null; }
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: 16, height: 16, frameRate: 1 }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     const track = stream.getAudioTracks()[0];
+    stream.getVideoTracks().forEach((t) => t.stop());        // 只要聲音，不要一直錄螢幕
     if (!track) throw new Error('沒有音訊');
-    const ctx = audio.ctx || new AudioContext();
+    const ctx = audio.ctx || (audio.ctx = new AudioContext());
     await ctx.resume();
     const src = ctx.createMediaStreamSource(new MediaStream([track]));
-    const an = ctx.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0.5;
-    src.connect(an);
-    // 即時聽寫用：把聲音收進來（輸出接到音量 0，不會重複播放）
-    const tap = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain();
+    const tap = ctx.createScriptProcessor(1024, 1, 1), mute = ctx.createGain();   // 輸出接到音量 0，不會重複播放
     mute.gain.value = 0; src.connect(tap); tap.connect(mute); mute.connect(ctx.destination);
-    tap.onaudioprocess = (ev) => asrFeed(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
-    audio = { ok: true, ctx, an, stream, freq: new Uint8Array(an.frequencyBinCount), time: new Float32Array(an.fftSize) };
-    track.addEventListener('ended', () => { audio.ok = false; });
+    audio.beat = MomoBeat.create(ctx.sampleRate); audio.loud = performance.now();
+    tap.onaudioprocess = (ev) => { const d = ev.inputBuffer.getChannelData(0); audio.beat.push(d); audio.at = performance.now(); asrFeed(d, ctx.sampleRate); };
+    audio.nodes = [src, tap, mute]; audio.stream = stream; audio.state = 'ok';
+    track.onended = () => { audio.state = 'fail'; audio.retry = setTimeout(initAudio, 1500); };   // 換耳機、睡眠喚醒後會中斷
   } catch (err) {
     console.warn('audio capture failed', err);
-    audio.ok = false;
-  }
+    audio.state = 'fail'; audio.beat = null;
+    if (++audio.tries < 6) audio.retry = setTimeout(initAudio, Math.min(60000, 3000 * 2 ** audio.tries));
+  } finally { audio.busy = false; }
 }
 
-const A = { level: 0, peak: 0.05, hist: [], lastBeat: 0, intervals: [], period: 0.5, phase: 0, kick: 0 };
-const median = (arr) => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
-function analyze(dt, now) {
-  let target = 0;
-  if (audio.ok) {
-    audio.an.getFloatTimeDomainData(audio.time);
-    let sum = 0; for (let i = 0; i < audio.time.length; i++) sum += audio.time[i] * audio.time[i];
-    const rms = Math.sqrt(sum / audio.time.length);
-    audio.an.getByteFrequencyData(audio.freq);
-    const binHz = audio.ctx.sampleRate / audio.an.fftSize, lowEnd = Math.max(2, Math.round(160 / binHz));
-    let low = 0; for (let i = 1; i <= lowEnd; i++) low += audio.freq[i]; low /= lowEnd * 255;
-    A.peak = Math.max(rms, A.peak * 0.9995, 0.02);
-    target = rms < 0.004 ? 0 : Math.min(1, (rms / A.peak) * 1.1);
-    A.hist.push(low); if (A.hist.length > 45) A.hist.shift();
-    const mean = A.hist.reduce((a, b) => a + b, 0) / A.hist.length;
-    if (low > mean * 1.22 + 0.025 && low > 0.18 && rms > 0.004 && now - A.lastBeat > 0.27) {
-      const iv = now - A.lastBeat;
-      if (iv < 1.5) {
-        A.intervals.push(iv); if (A.intervals.length > 16) A.intervals.shift();
-        if (A.intervals.length >= 4) { let p = median(A.intervals); while (p < 0.36) p *= 2; while (p > 0.85) p /= 2; A.period += (p - A.period) * 0.3; }
-      }
-      A.lastBeat = now; A.kick = 1;
-      A.phase -= (A.phase - Math.round(A.phase)) * 0.5;
+const A = { level: 0, period: 0.5, phase: 0, kick: 0 };
+function analyze(dt, nowMs) {
+  const B = audio.beat, live = B && audio.state !== 'fail' && nowMs - audio.at < 1000;
+  if (live && B.rms > 0.0015) audio.loud = nowMs;
+  const quiet = nowMs - audio.loud;
+  if (live) {
+    // 歌在播卻一直收不到聲音：可能換了喇叭／耳機，隔一陣子重新接一次
+    if (media.playing && quiet > 4000) { if (audio.state === 'ok') { audio.state = 'silent'; audio.tries = 0; } if (quiet > 12000 && audio.tries < 4) { audio.tries++; initAudio(); } }
+    else if (quiet < 1000) audio.state = 'ok';
+  }
+  let target = 0, period = A.period;
+  if (live && quiet < 4000) {
+    target = B.level; period = B.period; A.kick = Math.max(A.kick, B.kick);
+    if (B.locked) {   // 平順地追上真正的拍點，不要瞬間跳格
+      let d = B.phase + (nowMs - audio.at) / 1000 / B.period + 0.04 / B.period - A.phase; d -= 2 * Math.round(d / 2);
+      A.phase += d * Math.min(1, dt * 6);
     }
-  } else if (media.playing) target = 0.65;
+  } else if (media.playing) { target = 0.6; period = 0.5; }
+  A.period = period;
   A.level += (target - A.level) * Math.min(1, dt * 6);
   A.phase += dt / A.period;
-  A.kick = Math.max(0, A.kick - dt * 5);
+  A.kick = Math.max(0, A.kick - dt * 6);
 }
 
 function motion(i, t) {
@@ -137,13 +161,13 @@ function motion(i, t) {
 
 // ================= 正在播放 =================
 const media = { p: null, pos: 0, posAt: 0, playing: false, key: '', firstSeen: 0 };
-function currentPos() { return media.pos + (media.playing ? (performance.now() - media.posAt) / 1000 : 0); }
+function currentPos() { return media.pos + (media.playing ? (performance.now() - media.posAt) / 1000 * (media.rate || 1) : 0); }
 D.on('dancer:media', (p) => {
   media.p = p;
   if (!p) { media.playing = false; return; }
   if (p.key !== media.key) { media.key = p.key; media.firstSeen = Date.now(); }
   media.playing = !p.paused;
-  let pos = p.cur + (p.paused ? 0 : Math.max(0, (Date.now() - p.at) / 1000));
+  let pos = p.cur + (p.paused ? 0 : Math.max(0, (Date.now() - p.at) / 1000) * (p.rate || 1)); media.rate = p.rate || 1;
   if (p.kind === 'smtc' && p.cur === 0 && Date.now() - p.at > 30000) pos = (Date.now() - media.firstSeen) / 1000;   // 播放器沒回報進度時用估的
   if (p.dur > 0) pos = Math.min(pos, p.dur);
   media.pos = pos; media.posAt = performance.now();
@@ -170,7 +194,7 @@ function applyLyrics(d) {
   ly.key = d.key; ly.lines = d.lines || []; ly.word = !!d.word; ly.label = d.label || ''; ly.synced = d.synced !== false;
   ly.loading = !!d.loading; ly.none = !!d.none; ly.idx = -9;
   if ('offset' in d) ly.offset = d.offset || 0;
-  if (d.loading || d.none) { asr.lines = []; }
+  if (d.loading || d.none) { asr.lines = []; asr.fails = 0; }
 }
 D.on('dancer:lyrics', applyLyrics);
 D.on('dancer:tr', (d) => { if (d.key !== ly.key || !Array.isArray(d.tr)) return; ly.lines.forEach((l, i) => { if (d.tr[i]) l.tr = d.tr[i]; }); ly.idx = -9; setStatus('歌詞翻譯好了'); });
@@ -244,16 +268,18 @@ function updateBubble() {
   }
   const c = cfg.chars.find((x) => x.id === cfg.bubbleChar) || cfg.chars[0];
   const v = views.get(c.id); if (!v) return;
-  const r = v.img.getBoundingClientRect(), bw = bubble.offsetWidth;
-  bubble.style.left = `${clamp(r.left + r.width / 2, bw / 2 + 8, innerWidth - bw / 2 - 8)}px`;
-  bubble.style.top = `${Math.max(r.top - 12, bubble.offsetHeight + 14)}px`;
+  // 泡泡停在頭頂上方固定的地方，不跟著身體晃，字才好讀
+  const bw = bubble.offsetWidth, x = clamp(c.x, bw / 2 + 8, innerWidth - bw / 2 - 10), top = c.y - v.el.offsetHeight - 22 * cfg.amp;
+  bubble.style.left = `${Math.round(x)}px`;
+  bubble.style.top = `${Math.round(Math.max(top, bubble.offsetHeight + 8))}px`;
+  bubble.style.setProperty('--tail', `${Math.round(clamp(c.x - x, -bw / 2 + 18, bw / 2 - 18))}px`);
 }
 
 // ================= 沒歌詞時：本機即時聽寫 =================
 const CHUNK = 6;   // 每 6 秒聽一段
 const asr = { worker: null, busy: false, parts: [], n: 0, sr: 48000, start: 0, lines: [], delay: 8, status: '', fails: 0, files: {} };
 const HALLU = /^\s*(you|thank you\.?|bye\.?|\.+)\s*$|(thank(s| you) for watching|subscribe|字幕(由|提供|製作|制作)|订阅|訂閱|點贊|点赞|amara\.org|请不吝|請不吝|字幕組|字幕组|MING PAO|Copyright|©)/i;
-const asrWanted = () => cfg.asr && !ly.lines.length && !ly.loading && ly.none && media.playing && audio.ok && asr.fails < 3;
+const asrWanted = () => cfg.asr && !ly.lines.length && !ly.loading && ly.none && media.playing && audio.state === 'ok' && asr.fails < 3;
 
 function asrWorker() {
   if (asr.worker) return asr.worker;
@@ -304,8 +330,9 @@ function asrLang() {
 }
 const needsTr = (s) => /[\u3040-\u30ff\uac00-\ud7af]/.test(s) || ((s.match(/[A-Za-z]/g) || []).length > (s.match(/[\u3400-\u9fff]/g) || []).length && (s.match(/[A-Za-z]/g) || []).length >= 4);
 
-function asrResult(out, start, sent) {
+async function asrResult(out, start, sent) {
   if (!out) return;
+  const songKey = media.key;
   const text = String(out.text || '').trim();
   const lag = (performance.now() - sent) / 1000 + CHUNK + 0.4;
   asr.delay = asr.delay * 0.6 + lag * 0.4;
@@ -313,6 +340,7 @@ function asrResult(out, start, sent) {
   const prev = asr.lines[asr.lines.length - 1];
   if (prev && prev.text === text) return;
   const chunks = Array.isArray(out.chunks) ? out.chunks.filter((c) => c && c.text && c.text.trim()) : [];
+  if (/[\u3400-\u9fff]/.test(text) && !/[\u3040-\u30ff]/.test(text) && chunks.length) { const r = await D.invoke('dancer:trad', chunks.map((c) => c.text)); if (songKey !== media.key) return; if (Array.isArray(r)) chunks.forEach((c, i) => { if (r[i]) c.text = r[i]; }); }
   const shift = start + asr.delay;
   let words = chunks.map((c) => {
     const a = Math.min(CHUNK, Array.isArray(c.timestamp) ? c.timestamp[0] ?? 0 : 0), b = Math.min(CHUNK + 0.5, Array.isArray(c.timestamp) ? c.timestamp[1] ?? a + 0.3 : a + 0.3);
@@ -329,13 +357,15 @@ function asrResult(out, start, sent) {
 
 // ================= 主迴圈 =================
 let last = performance.now();
+let skip = 0;
 function frame(nowMs) {
+  if (!media.playing && A.level < 0.02 && !dragging && ++skip % 5) { requestAnimationFrame(frame); return; }   // 沒有音樂時少畫一點，省電
   const dt = Math.min(0.1, (nowMs - last) / 1000); last = nowMs;
   const t = nowMs / 1000;
-  analyze(dt, t);
+  analyze(dt, nowMs);
   cfg.chars.forEach((c, i) => { const v = views.get(c.id); if (v) v.body.style.transform = motion(i, t); });
   updateBubble();
-  if (++tick % 60 === 0) D.send('dancer:report', { audio: !!audio.ok, ly: statusText(), off: ly.offset });
+  if (nowMs - tick > 1000 && (tick = nowMs)) D.send('dancer:report', { audio: audio.state !== 'fail', silent: audio.state === 'silent', bpm: audio.beat && audio.beat.locked && A.level > 0.05 ? Math.round(60 / A.period) : 0, ly: statusText(), off: ly.offset });
   requestAnimationFrame(frame);
 }
 
@@ -346,10 +376,10 @@ D.on('dancer:config', (c) => {
   cfg = { ...cfg, ...c, chars: (c.chars || []).map((x) => { const o = keep.get(x.id); return { ...x, x: clamp(x.x ?? o?.x ?? innerWidth - 160, 20, innerWidth - 20), y: clamp(x.y ?? o?.y ?? innerHeight - 10, 60, innerHeight) }; }) };
   if (!cfg.chars.find((x) => x.id === cfg.bubbleChar)) cfg.bubbleChar = cfg.chars[0]?.id || null;
   ly.idx = -9;
-  renderAllChars();
+  renderStage();
 });
 D.on('dancer:line-up', lineUp);
-D.on('dancer:audio-retry', initAudio);
+D.on('dancer:audio-retry', () => initAudio(true));
 initAudio();
 requestAnimationFrame(frame);
 D.send('dancer:ready');

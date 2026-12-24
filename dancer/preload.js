@@ -1,4 +1,4 @@
-// OC 跳舞視窗只能用 dancer: 開頭的頻道
+// 節奏視窗只能用 dancer: 開頭的頻道
 const { contextBridge, ipcRenderer } = require('electron');
 const ok = (ch) => typeof ch === 'string' && /^dancer:[a-z-]+$/.test(ch);
 contextBridge.exposeInMainWorld('dancer', {

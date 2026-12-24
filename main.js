@@ -8,10 +8,10 @@ const path = require('path');
 let autoUpdater = null; try { ({ autoUpdater } = require('electron-updater')); } catch {}
 const fs = require('fs');
 
-const SHELL_VERSION = 15;
+const SHELL_VERSION = 16;
 const media = require('./media');
 const off = require('./offline');
-const dancer = require('./dancer/dancer');   // OC 跳舞：取代原本的像素音響
+const dancer = require('./dancer/dancer');   // 節奏：取代原本的像素音響
 const PET_URL = process.env.PET_URL || 'https://claude.ai/artifact/6PUxrm536NpmWUss4AqBKr';
 const SIZES = { 小: [210, 300], 中: [250, 360], 大: [300, 430] };
 
@@ -221,7 +221,7 @@ function petWide(on) {
 }
 media.init({
   onMode: (m, hb) => {
-    petWide(false);                         // 不再展開像素音響，改由 OC 跳舞接手
+    petWide(false);                         // 不再展開像素音響，改由節奏接手
     if (m === 'tv' && petWin && !petWin.isDestroyed()) { const pb = petWin.getBounds(); petWin.setBounds({ x: Math.max(0, hb.x - pb.width + 10), y: hb.y + hb.height - pb.height, width: pb.width, height: pb.height }); if (cfg.showPet) petWin.showInactive(); }
   },
   onState: s => { if (!s) { mState = null; petWide(false); dancer.feed(null); bridge('mstate(null)'); } },
@@ -240,7 +240,7 @@ async function pollMedia() {
       dancer.feed(s);
       if (s) { if (s.thumbData) mThumb = s.thumbData; delete s.thumbData; const sent = JSON.stringify(s); if (sent !== JSON.stringify(mState)) { mState = s; await bridge(`mstate(${JSON.stringify({ ...s, thumbData: mThumb })})`); } }
     }
-    // OC 跳舞的狀態給默默的「OC 跳舞」分頁
+    // 節奏的狀態給默默的「節奏」分頁
     const ds = JSON.stringify(dancer.state());
     if (ds !== lastDs) { lastDs = ds; await bridge(`dstate?.(${ds})`); }
   } finally { mBusy = false; }
@@ -260,12 +260,12 @@ async function syncPet() {
   }
   if (missCount >= 0) { missCount = -1; checkShell(); }
   await refreshOverlay();
-  dancer.setConfig(await bridge('dance?.()'));   // OC 跳舞的設定和角色存在默默的資料裡
+  dancer.setConfig(await bridge('dance?.()'));   // 節奏的設定和角色存在默默的資料裡
   const imgs = {};
   for (const [w, k] of [['cur', s.key], ['blink', s.blink], ['talk', s.talk], ['room', s.room]]) {
     if (k !== lastKeys[w]) { imgs[w] = k ? await bridge(`img(${JSON.stringify(w)})`) : ''; lastKeys[w] = k; }
   }
-  // 懸浮小窗不再顯示像素音響：把 music 模式藏起來（播放狀態改由 OC 跳舞顯示）
+  // 懸浮小窗不再顯示像素音響：把 music 模式藏起來（播放狀態改由節奏顯示）
   const pm = media.isOpen() && mState ? { ...mState, mode: mState.mode === 'music' ? 'bg' : mState.mode } : null;
   petWin.webContents.send('pet:state', { ...s, imgs, sys, media: pm });
 }
@@ -341,7 +341,7 @@ function menuItems() {
       ? { label: '試著連上網路', click: async () => { if (await off.online(PET_URL)) goOnline(); else note('還是連不上網路，等一下再試。'); } }
       : { label: '更新離線版' + (off.lastAt() ? `（上次 ${new Date(off.lastAt()).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）` : ''), click: () => refreshOffline(true) },
     { label: '影音視窗', click: () => media.op({ op: 'open', site: 'ytm' }) },
-    { label: 'OC 跳舞', click: openDance },
+    { label: '節奏', click: openDance },
     { label: '開機時自動啟動', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: m => app.setLoginItemSettings({ openAtLogin: m.checked, args: ['--hidden'] }) },
     { label: '顯示 Claude 的頁面外框', type: 'checkbox', checked: !!cfg.chrome, enabled: mode === 'online', click: m => { cfg.chrome = m.checked; saveCfg(); frame = null; appWin.loadURL(PET_URL); } },
     { label: '回到默默／重新整理', click: () => { frame = null; overlayV = ''; appWin.loadURL(mode === 'offline' ? off.OFF_URL : PET_URL); } },
