@@ -28,7 +28,7 @@ if ($null -eq $mgr) {
   exit 1
 }
 
-# 播放／暫停、上一首、下一首：默默會把指令寫在 smtc-ctl.json
+# 播放／暫停、上一首、下一首、拖進度：默默會把指令寫在 smtc-ctl.json
 function Control {
   if (-not (Test-Path -LiteralPath $ctl)) { return $false }
   $c = $null
@@ -41,6 +41,7 @@ function Control {
   switch ($c.act) {
     'next'  { $null = Await ($s.TrySkipNextAsync()) ([bool]) }
     'prev'  { $null = Await ($s.TrySkipPreviousAsync()) ([bool]) }
+    'seek'  { $null = Await ($s.TryChangePlaybackPositionAsync([int64]([double]$c.t * 10000000))) ([bool]) }
     default { $null = Await ($s.TryTogglePlayPauseAsync()) ([bool]) }
   }
   return $true
